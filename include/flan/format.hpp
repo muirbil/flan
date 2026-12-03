@@ -50,6 +50,17 @@ struct IndexEntry {
 	uint8_t  kind;										// KIND_*
 	uint16_t reserved;
 	uint8_t  sha256[32];								// бинарный, не hex
+
+	// --- этап 5 (DESIGN.md §6.2). В индексах с entry_size = 88 этих полей нет: они нулевые. ---
+	uint32_t required_caps;								// CAP_*: что клиент обязан уметь, иначе запись пропускается
+	uint8_t  gui_bins;									// бит i — команда i — GUI-программа
+	uint8_t  reserved8;
+	uint16_t reserved16;
+	StrRef   bin_specs;									// "команда\tпуть\tаргументы\n"…
+	StrRef   shortcuts;									// "имя\tкоманда\tиконка\n"…
+	StrRef   persist;									// "путь\n"…
+	StrRef   env;										// "ИМЯ\tзначение\n"…
+	StrRef   depends;									// "имя\n"…
 };
 
 #pragma pack(pop)
@@ -59,7 +70,10 @@ static_assert(sizeof(Envelope) == 88, "Envelope layout changed!");
 static_assert(offsetof(Envelope, signature) == 24, "Envelope signature offset changed!");
 static_assert(sizeof(IndexHeader) == 32, "IndexHeader layout changed!");
 static_assert(sizeof(StrRef) == 8, "StrRef layout changed!");
-static_assert(sizeof(IndexEntry) == 88, "IndexEntry layout changed!");
+static_assert(sizeof(IndexEntry) == 136, "IndexEntry layout changed!");
+// Первые 88 байт — запись этапов 1–4: клиенты 0.4.x читают только их.
+static_assert(offsetof(IndexEntry, required_caps) == 88, "IndexEntry stage 1-4 part changed!");
+static_assert(offsetof(IndexEntry, bin_specs) == 96, "IndexEntry stage 5 part changed!");
 
 constexpr char ENVELOPE_MAGIC[8] = { 'F', 'L', 'A', 'N', 'I', 'D', 'X', '\0' };
 constexpr char INDEX_BODY_MAGIC[8] = { 'F', 'L', 'A', 'N', 'B', 'O', 'D', 'Y' };
@@ -81,12 +95,28 @@ constexpr uint8_t ARCH_ARM64 = 3;
 
 constexpr uint8_t KIND_ZIP = 1;
 constexpr uint8_t KIND_EXE = 2;
+constexpr uint8_t KIND_7Z = 3;									// зарезервирован (DESIGN.md §13, вопрос 7)
+
+// Возможности записи (DESIGN.md §6.2): поле записи непустое тогда и только тогда, когда стоит его бит.
+constexpr uint32_t CAP_GUI = 0x01;
+constexpr uint32_t CAP_BIN_SPEC = 0x02;
+constexpr uint32_t CAP_SCRIPT = 0x04;
+constexpr uint32_t CAP_SHORTCUT = 0x08;
+constexpr uint32_t CAP_PERSIST = 0x10;
+constexpr uint32_t CAP_ENV = 0x20;
+constexpr uint32_t CAP_DEPENDS = 0x40;
+constexpr uint32_t CAP_7Z = 0x80;
+
+// Что умеет этот клиент. Запись с другими битами пропускается.
+constexpr uint32_t KNOWN_CAPS = 0;
 
 // Потолки из DESIGN.md §6.1 и §5.3.
 constexpr uint64_t MAX_INDEX_FILE_SIZE = 8ull * 1024 * 1024;
 constexpr uint64_t MAX_INDEX_RAW_SIZE = 32ull * 1024 * 1024;
-constexpr uint32_t MAX_ARCHIVE_SIZE = 512u * 1024 * 1024;
+constexpr uint32_t MAX_ARCHIVE_SIZE = 1024u * 1024 * 1024;				// с 0.5.0; до него — 512 МБ
 
+// Запись короче этого — повреждение: столько байт было уже в формате 2 этапов 1–4.
+constexpr uint16_t MIN_ENTRY_SIZE = 88;
 // Запись длиннее этого — заведомо мусор, а не поля из будущих версий.
 constexpr uint16_t MAX_ENTRY_SIZE = 4096;
 

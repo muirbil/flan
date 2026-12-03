@@ -36,9 +36,9 @@ inline bool isReservedDeviceName(const std::string& name) {
 	return false;
 }
 
-// Белый список: только [A-Za-z0-9._-]. Разделители путей, "..", кавычки и
+// Белый список: только [A-Za-z0-9._-] (с allowPlus — и '+'). Разделители путей, "..", кавычки и
 // управляющие символы отсекаются самим набором, а не отдельными проверками.
-inline bool isSafeName(const std::string& name) {
+inline bool isSafeNameChars(const std::string& name, bool allowPlus) {
 	if (name.empty() || name.length() > MAX_NAME_LENGTH) {
 		return false;
 	}
@@ -59,7 +59,7 @@ inline bool isSafeName(const std::string& name) {
 			(c >= 'a' && c <= 'z') ||
 			(c >= 'A' && c <= 'Z') ||
 			(c >= '0' && c <= '9') ||
-			c == '.' || c == '_' || c == '-';
+			c == '.' || c == '_' || c == '-' || (allowPlus && c == '+');
 
 		if (!allowed) {
 			return false;
@@ -67,6 +67,16 @@ inline bool isSafeName(const std::string& name) {
 	}
 
 	return !isReservedDeviceName(name);
+}
+
+inline bool isSafeName(const std::string& name) {
+	return isSafeNameChars(name, false);
+}
+
+// Версия пакета и имя каталога версии (DESIGN.md §5.2, с 0.5.0): как isSafeName, но с '+' —
+// "25.0.1+8" у JDK. '+' безопасен и в путях Windows, и в командной строке cmd.
+inline bool isSafeVersion(const std::string& version) {
+	return isSafeNameChars(version, true);
 }
 
 // Исполняемый файл часто лежит во вложенной папке архива (ripgrep-13.0.0-.../rg.exe).

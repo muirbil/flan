@@ -192,6 +192,11 @@ ExitCode upgradePackages(const FlanPaths& paths, const std::vector<std::string>&
 				con::err << "Warning: " << receipt.name << " is no longer in the index; it is kept as is." << con::endl;
 				continue;
 			}
+			// Сборка, которую этот клиент пропускает (DESIGN.md §6.2): без аргументов это не ошибка.
+			if (found == ExitCode::NeedsNewer) {
+				con::err << "Warning: " << error << "; " << receipt.name << " is kept as is." << con::endl;
+				continue;
+			}
 			if (found != ExitCode::Ok) {
 				con::err << "Error: " << error << "." << con::endl;
 				remember(result, found);

@@ -1,6 +1,11 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include "test.hpp"
+#include "build.hpp"
+#include "keystore.hpp"
+#include "signing.hpp"
+#include "flan/format.hpp"
+#include "flan/inflate.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -107,6 +112,79 @@ namespace {
 			std::fflush(stdout);
 			Sleep((DWORD)std::atoi(argv[3]) * 1000);
 			return image != NULL ? 0 : 1;
+		}
+
+		// --set-caps <in> <out> <рабочий ключ> <пакет> <маска>: копия индекса, где у всех записей пакета
+		// required_caps = маска, переподписанная ключом (сквозная проверка пропуска записей, DESIGN.md §6.2;
+		// только тестовые ключи). flan-build такой индекс не соберёт: он проверяет, что клиент примет всё.
+		if (mode == "--set-caps" && argc > 6) {
+			std::vector<uint8_t> file;
+			std::string error;
+			FILE* in = nullptr;
+			if (fopen_s(&in, argv[2], "rb") != 0 || in == nullptr) {
+				std::printf("cannot read %s\n", argv[2]);
+				return 1;
+			}
+			uint8_t buffer[65536];
+			size_t got = 0;
+			while ((got = std::fread(buffer, 1, sizeof(buffer), in)) > 0) {
+				file.insert(file.end(), buffer, buffer + got);
+			}
+			std::fclose(in);
+			if (file.size() < sizeof(Envelope)) {
+				std::printf("not an index\n");
+				return 1;
+			}
+			Envelope envelope;
+			std::memcpy(&envelope, file.data(), sizeof(envelope));
+			std::vector<uint8_t> body;
+			if (envelope.compression == COMPRESSION_DEFLATE) {
+				if (!inflateRawExact(file.data() + sizeof(Envelope), envelope.payload_size, envelope.raw_size, body, error)) {
+					std::printf("cannot inflate: %s\n", error.c_str());
+					return 1;
+				}
+			}
+			else {
+				body.assign(file.begin() + sizeof(Envelope), file.end());
+			}
+
+			IndexHeader header;
+			std::memcpy(&header, body.data(), sizeof(header));
+			const std::string package = argv[5];
+			const uint32_t caps = (uint32_t)std::strtoul(argv[6], nullptr, 0);
+			int changed = 0;
+			for (uint32_t i = 0; i < header.entry_count && header.entry_size >= offsetof(IndexEntry, required_caps) + 4; i++) {
+				uint8_t* entry = body.data() + sizeof(IndexHeader) + (size_t)i * header.entry_size;
+				StrRef name;
+				std::memcpy(&name, entry + offsetof(IndexEntry, name), sizeof(name));
+				if (std::string(reinterpret_cast<const char*>(body.data() + header.strings_offset + name.off), name.len) == package) {
+					std::memcpy(entry + offsetof(IndexEntry, required_caps), &caps, sizeof(caps));
+					changed++;
+				}
+			}
+
+			std::vector<uint8_t> payload;
+			deflateRaw(body, payload);
+			envelope.compression = COMPRESSION_DEFLATE;
+			envelope.payload_size = (uint32_t)payload.size();
+			envelope.raw_size = (uint32_t)body.size();
+			file.assign(sizeof(Envelope), 0);
+			std::memcpy(file.data(), &envelope, sizeof(envelope));
+			file.insert(file.end(), payload.begin(), payload.end());
+
+			SigningKey key;
+			if (!loadWorkingKey(fs::u8path(argv[4]), key, error) || !signIndexFile(file, key, error)) {
+				std::printf("cannot sign: %s\n", error.c_str());
+				return 1;
+			}
+			FILE* out = nullptr;
+			if (fopen_s(&out, argv[3], "wb") != 0 || out == nullptr || std::fwrite(file.data(), 1, file.size(), out) != file.size()) {
+				std::printf("cannot write %s\n", argv[3]);
+				return 1;
+			}
+			std::fclose(out);
+			std::printf("%d record(s) of %s now require 0x%X, signed with key %d\n", changed, package.c_str(), caps, (int)key.id);
+			return changed > 0 ? 0 : 1;
 		}
 
 		// --touch-later <файл>: через 3 с создать файл (жив ли «внук» после выхода прослойки).

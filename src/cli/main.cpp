@@ -68,31 +68,46 @@ namespace {
 
 		con::out << "Available packages (index generated " << formatUnixTime(index.generatedAt()) << "):" << con::endl;
 
-		// Записи отсортированы по (name, arch): сборки одного пакета идут подряд.
-		IndexRecord current;
+		// Записи отсортированы по (name, arch): сборки одного пакета идут подряд. Сборки, которые этот
+		// клиент пропускает (DESIGN.md §6.2), только помечаются: их значения не проверены, поэтому из них
+		// печатается лишь имя, и то если оно проходит проверку.
+		std::string name;
+		IndexRecord shown;
 		std::string archs;
-		for (uint32_t i = 0; i <= index.count(); i++) {
+		bool anySkipped = false;
+		auto flush = [&]() {
+			if (!archs.empty()) {
+				con::out << "  " << shown.name << "  " << shown.version << "  [" << archs << "]";
+				if (!shown.description.empty()) {
+					con::out << "  " << shown.description;
+				}
+				con::out << (anySkipped ? "  (some builds need a newer flan)" : "") << con::endl;
+			}
+			else if (anySkipped && isSafePackageName(name)) {
+				con::out << "  " << name << "  (needs a newer flan)" << con::endl;
+			}
+			archs.clear();
+			anySkipped = false;
+		};
+
+		for (uint32_t i = 0; i < index.count(); i++) {
 			IndexRecord record;
-			if (i < index.count() && !index.record(i, record, error)) {
+			if (!index.record(i, record, error)) {
 				con::err << "Error: the local index is corrupted (" << error << "). Run 'flan sync' to fetch it again." << con::endl;
 				return ExitCode::Integrity;
 			}
-
-			if (i > 0 && (i == index.count() || record.name != current.name)) {
-				con::out << "  " << current.name << "  " << current.version << "  [" << archs << "]";
-				if (!current.description.empty()) {
-					con::out << "  " << current.description;
-				}
-				con::out << con::endl;
-				archs.clear();
+			if (i > 0 && record.name != name) {
+				flush();
 			}
-
-			if (i < index.count()) {
-				archs += (archs.empty() ? "" : ", ") + std::string(archName(record.arch));
-				current = record;
+			name = record.name;
+			if (!record.skipped.empty()) {
+				anySkipped = true;
+				continue;
 			}
+			archs += (archs.empty() ? "" : ", ") + std::string(archName(record.arch));
+			shown = record;
 		}
-
+		flush();
 		if (index.count() == 0) {
 			con::out << "  (none)" << con::endl;
 		}

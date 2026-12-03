@@ -71,6 +71,18 @@ void runReceiptTests() {
 			parsed.bins.size() == 2 && parsed.bins[0] == "bin\\a.exe", "suffixed dir and two bins", error);
 	}
 	{
+		// '+' в версии и в каталоге версии (с 0.5.0, DESIGN.md §5.2): JDK 25.0.1+8.
+		Receipt r = sampleReceipt();
+		r.version = "25.0.1+8";
+		r.dir = "25.0.1+8";
+		Receipt parsed;
+		std::string error;
+		check(parseReceipt(formatReceipt(r), parsed, error) && parsed.version == "25.0.1+8" && parsed.dir == "25.0.1+8",
+			"version and dir with '+'", error);
+		r.dir = "25.0.1 8";
+		check(!parseReceipt(formatReceipt(r), parsed, error), "dir with a space rejected");
+	}
+	{
 		std::string crlf;
 		for (const char c : formatReceipt(sampleReceipt())) {
 			if (c == '\n') crlf += '\r';
@@ -102,7 +114,7 @@ void runReceiptTests() {
 	expectCorrupt("dir with separator", withLine("dir", "a\\b"));
 	expectCorrupt("dir absolute", withLine("dir", "C:\\Windows"));
 	expectCorrupt("dir device name", withLine("dir", "CON"));
-	expectCorrupt("version with '+'", withLine("version", "1.0+build"));
+	expectCorrupt("version with a space", withLine("version", "1.0 build"));
 	expectCorrupt("unknown arch", withLine("arch", "arm"));
 	expectCorrupt("short sha256", withLine("sha256", "abc"));
 	expectCorrupt("non-hex sha256", withLine("sha256", std::string(64, 'g')));

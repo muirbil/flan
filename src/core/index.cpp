@@ -3,6 +3,7 @@
 #include "flan/sha256.hpp"
 #include "flan/signature.hpp"
 #include "flan/validate.hpp"
+#include <cstdio>
 #include <cstring>
 #include <utility>
 
@@ -181,8 +182,10 @@ bool IndexView::open(std::vector<uint8_t> file, std::string& error, const IndexT
 		return false;
 	}
 
-	// Длиннее известного — поля из будущих версий, их пропускаем; короче — повреждение.
-	if (header_.entry_size < sizeof(IndexEntry) || header_.entry_size > MAX_ENTRY_SIZE) {
+	// Длиннее известного — поля из будущих версий, их пропускаем. Короче известного, но не короче
+	// записи этапов 1–4 (88 байт) — индекс старого генератора: недостающие поля нулевые. Ещё
+	// короче — повреждение.
+	if (header_.entry_size < MIN_ENTRY_SIZE || header_.entry_size > MAX_ENTRY_SIZE) {
 		error = "index body is corrupted (bad entry size)";
 		return false;
 	}
@@ -219,9 +222,12 @@ uint8_t IndexView::keyId() const {
 
 void IndexView::entryAt(uint32_t i, IndexEntry& entry) const {
 	// Границы всей таблицы проверены в open, а i < entry_count проверяют вызывающие.
-	// Читается только известная часть записи: хвост из будущих версий пропускается.
+	// Читается известная часть записи: хвост из будущих версий пропускается, а поля, которых
+	// в записи этого индекса ещё нет (entry_size = 88), остаются нулевыми.
 	const size_t offset = entriesOffset_ + (size_t)((uint64_t)i * header_.entry_size);
-	std::memcpy(&entry, body_.data() + offset, sizeof(IndexEntry));
+	const size_t known = header_.entry_size < sizeof(IndexEntry) ? header_.entry_size : sizeof(IndexEntry);
+	entry = {};
+	std::memcpy(&entry, body_.data() + offset, known);
 }
 
 bool IndexView::stringAt(const StrRef& ref, std::string& out) const {
@@ -233,92 +239,106 @@ bool IndexView::stringAt(const StrRef& ref, std::string& out) const {
 	return true;
 }
 
-bool IndexView::decode(uint32_t i, const IndexEntry& entry, IndexRecord& out, std::string& error) const {
-	const std::string where = "index entry " + std::to_string(i) + ": ";
+namespace {
 
+	// Проверка значений записи (DESIGN.md §6.2, «Структура и значения»): те же правила, что
+	// в генераторе. Непрошедшее значение не портит индекс — запись только пропускается.
+	// Пусто — запись годится; иначе — причина для сообщения.
+	std::string valueProblem(const IndexEntry& entry, IndexRecord& out, const std::string& bins) {
+		// Сначала то, что прямо означает «нужна более новая версия»: незнакомые возможности,
+		// kind, архитектура, размер больше лимита этого клиента.
+		if ((entry.required_caps & ~KNOWN_CAPS) != 0) {
+			char mask[16];
+			std::snprintf(mask, sizeof(mask), "0x%X", (unsigned)(entry.required_caps & ~KNOWN_CAPS));
+			return std::string("it needs features this flan does not have (") + mask + ")";
+		}
+		if (entry.kind != KIND_ZIP && entry.kind != KIND_EXE) {
+			return "unknown package kind " + std::to_string(entry.kind);
+		}
+		if (archName(entry.arch) == nullptr) {
+			return "unknown architecture " + std::to_string(entry.arch);
+		}
+		if (entry.archive_size == 0 || entry.archive_size > MAX_ARCHIVE_SIZE) {
+			return "archive size " + std::to_string(entry.archive_size) + " is outside this flan's limits";
+		}
+
+		// Поля этапа 5 — только вместе со своими битами (здесь ни одного бита этот клиент не знает,
+		// так что любое непустое поле — запись не для него).
+		if (entry.gui_bins != 0 || !out.binSpecs.empty() || !out.shortcuts.empty() || !out.persist.empty() ||
+			!out.env.empty() || !out.depends.empty()) {
+			return "it uses fields this flan does not support";
+		}
+
+		if (!isSafePackageName(out.name)) {
+			return "unsafe package name";
+		}
+		if (!isSafeVersion(out.version)) {
+			return "unsafe version";
+		}
+		if (!isSafePackageUrl(out.url)) {
+			return "unsafe URL";
+		}
+		if (!out.extractDir.empty() && !isCanonicalRelativePath(out.extractDir)) {
+			return "unsafe extract_dir";
+		}
+		if (!parseBinList(bins, out.bins)) {
+			return "unsafe bins";
+		}
+		if (!isSafeDescription(out.description)) {
+			return "unsafe description";
+		}
+
+		// Одиночный .exe (DESIGN.md §5.2): файл ложится в каталог версии под единственным
+		// именем из bins, поэтому подкаталогов в нём быть не может, а extract_dir не к чему применить.
+		if (entry.kind == KIND_EXE &&
+			(out.bins.size() != 1 || out.bins[0].find('\\') != std::string::npos || !out.extractDir.empty())) {
+			return "an exe package must have exactly one bin without folders and no extract_dir";
+		}
+
+		// Пакет flan — сам flan (DESIGN.md §5.3, §7.9): один flan.exe и никаких новых возможностей,
+		// чтобы самообновление работало в любом клиенте с 0.5.0. Команда flan зарезервирована за ним.
+		if (out.name == "flan") {
+			if (entry.kind != KIND_EXE || out.bins[0] != "flan.exe" || entry.required_caps != 0 || entry.gui_bins != 0) {
+				return "the flan package must be a single flan.exe (kind exe) without new features";
+			}
+		}
+		else {
+			for (const std::string& bin : out.bins) {
+				if (toLowerAscii(commandNameFromBin(bin)) == "flan") {
+					return "the command 'flan' is reserved for flan itself";
+				}
+			}
+		}
+		return std::string();
+	}
+}
+
+bool IndexView::decode(uint32_t i, const IndexEntry& entry, IndexRecord& out, std::string& error) const {
+	out = IndexRecord();
+
+	// Структура: каждая строка в пределах пула. Это отвергает индекс целиком.
 	std::string bins;
 	if (!stringAt(entry.name, out.name) || !stringAt(entry.version, out.version) ||
 		!stringAt(entry.url, out.url) || !stringAt(entry.extract_dir, out.extractDir) ||
-		!stringAt(entry.bins, bins) || !stringAt(entry.description, out.description)) {
-		error = where + "string is out of bounds";
+		!stringAt(entry.bins, bins) || !stringAt(entry.description, out.description) ||
+		!stringAt(entry.bin_specs, out.binSpecs) || !stringAt(entry.shortcuts, out.shortcuts) ||
+		!stringAt(entry.persist, out.persist) || !stringAt(entry.env, out.env) || !stringAt(entry.depends, out.depends)) {
+		error = "index entry " + std::to_string(i) + ": string is out of bounds";
 		return false;
-	}
-
-	// Те же проверки, что и в генераторе. Индекс подписан, но двойная проверка
-	// дешёвая и защищает от ошибки в самом генераторе (DESIGN.md §6.2).
-	if (!isSafePackageName(out.name)) {
-		error = where + "unsafe package name";
-		return false;
-	}
-
-	if (!isSafeName(out.version)) {
-		error = where + "unsafe version";
-		return false;
-	}
-
-	if (!isSafePackageUrl(out.url)) {
-		error = where + "unsafe URL";
-		return false;
-	}
-
-	if (!out.extractDir.empty() && !isCanonicalRelativePath(out.extractDir)) {
-		error = where + "unsafe extract_dir";
-		return false;
-	}
-
-	if (!parseBinList(bins, out.bins)) {
-		error = where + "unsafe bins";
-		return false;
-	}
-
-	if (!isSafeDescription(out.description)) {
-		error = where + "unsafe description";
-		return false;
-	}
-
-	if (entry.archive_size == 0 || entry.archive_size > MAX_ARCHIVE_SIZE) {
-		error = where + "archive size is out of bounds";
-		return false;
-	}
-
-	if (archName(entry.arch) == nullptr) {
-		error = where + "unknown architecture";
-		return false;
-	}
-
-	if (entry.kind != KIND_ZIP && entry.kind != KIND_EXE) {
-		error = where + "unknown package kind";
-		return false;
-	}
-
-	// Одиночный .exe (DESIGN.md §5.2): файл ложится в каталог версии под единственным
-	// именем из bins, поэтому подкаталогов в нём быть не может, а extract_dir не к чему применить.
-	if (entry.kind == KIND_EXE &&
-		(out.bins.size() != 1 || out.bins[0].find('\\') != std::string::npos || !out.extractDir.empty())) {
-		error = where + "an exe package must have exactly one bin without folders and no extract_dir";
-		return false;
-	}
-
-	// Пакет flan — сам flan (DESIGN.md §5.3, §7.9): один flan.exe. Команда flan зарезервирована за ним.
-	if (out.name == "flan") {
-		if (entry.kind != KIND_EXE || out.bins[0] != "flan.exe") {
-			error = where + "the flan package must be a single flan.exe (kind exe)";
-			return false;
-		}
-	}
-	else {
-		for (const std::string& bin : out.bins) {
-			if (toLowerAscii(commandNameFromBin(bin)) == "flan") {
-				error = where + "the command 'flan' is reserved for flan itself";
-				return false;
-			}
-		}
 	}
 
 	out.archiveSize = entry.archive_size;
 	out.arch = entry.arch;
 	out.kind = entry.kind;
 	std::memcpy(out.sha256, entry.sha256, sizeof(out.sha256));
+	out.requiredCaps = entry.required_caps;
+	out.guiBins = entry.gui_bins;
+
+	// Значения: непрошедшая запись пропускается, индекс остаётся принятым.
+	out.skipped = valueProblem(entry, out, bins);
+	if (!out.skipped.empty()) {
+		out.bins.clear();
+	}
 	return true;
 }
 
@@ -333,16 +353,21 @@ bool IndexView::record(uint32_t i, IndexRecord& out, std::string& error) const {
 	return decode(i, entry, out, error);
 }
 
-bool IndexView::validateAll(std::string& error) const {
+bool IndexView::validateAll(std::string& error, uint32_t* skipped) const {
 	IndexRecord previous;
+	uint32_t skippedCount = 0;
 
 	for (uint32_t i = 0; i < header_.entry_count; i++) {
 		IndexRecord current;
 		if (!record(i, current, error)) {
 			return false;
 		}
+		if (!current.skipped.empty()) {
+			skippedCount++;
+		}
 
-		// Строго по возрастанию: заодно исключает повтор пары (name, arch).
+		// Строго по возрастанию: заодно исключает повтор пары (name, arch). Сравниваются байты имени
+		// и число arch — значения не важны, поэтому и пропущенные записи держат порядок.
 		if (i > 0 && compareIndexKeys(previous.name, previous.arch, current.name, current.arch) >= 0) {
 			error = "index entry " + std::to_string(i) + ": entries are not sorted or duplicated";
 			return false;
@@ -351,6 +376,9 @@ bool IndexView::validateAll(std::string& error) const {
 		previous = std::move(current);
 	}
 
+	if (skipped != nullptr) {
+		*skipped = skippedCount;
+	}
 	return true;
 }
 
@@ -372,7 +400,14 @@ FindResult IndexView::find(const std::string& name, uint8_t arch, IndexRecord& o
 
 		const int order = compareIndexKeys(entryName, entry.arch, name, arch);
 		if (order == 0) {
-			return decode(middle, entry, out, error) ? FindResult::Found : FindResult::Corrupt;
+			if (!decode(middle, entry, out, error)) {
+				return FindResult::Corrupt;
+			}
+			if (!out.skipped.empty()) {
+				error = out.skipped;
+				return FindResult::Skipped;
+			}
+			return FindResult::Found;
 		}
 
 		if (order < 0) {

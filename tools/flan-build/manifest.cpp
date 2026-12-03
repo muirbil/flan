@@ -114,8 +114,8 @@ bool loadManifest(const fs::path& file, bool requireHash, Manifest& out, std::ve
 		}
 	}
 
-	if (readRequiredString(doc, "version", out.version, where, errors) && !isSafeName(out.version)) {
-		errors.push_back(where + "'version' must be [A-Za-z0-9._-] (it becomes a directory name)");
+	if (readRequiredString(doc, "version", out.version, where, errors) && !isSafeVersion(out.version)) {
+		errors.push_back(where + "'version' must be [A-Za-z0-9._+-] (it becomes a directory name)");
 	}
 
 	if (readOptionalString(doc, "description", out.description, present, where, errors) && present &&

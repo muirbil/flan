@@ -52,6 +52,7 @@ Exit codes:
 | 4 | integrity error (hash, signature, index rollback) |
 | 5 | package not found |
 | 6 | another flan is running |
+| 7 | the package needs a newer version of flan (`flan upgrade flan`) |
 
 ## How it works
 

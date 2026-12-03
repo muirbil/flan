@@ -35,6 +35,19 @@ struct IndexRecord {
 	uint8_t arch = 0;
 	uint8_t kind = 0;
 	uint8_t sha256[32] = {};
+
+	// Этап 5 (DESIGN.md §6.2). Строки — как в индексе, разбираются там, где поддерживаются.
+	uint32_t requiredCaps = 0;
+	uint8_t guiBins = 0;
+	std::string binSpecs;
+	std::string shortcuts;
+	std::string persist;
+	std::string env;
+	std::string depends;
+
+	// Пусто — этот клиент запись поддерживает. Иначе — почему она пропущена (§6.2, «Структура
+	// и значения»): значение, которое его проверки не пропускают. Такую запись нельзя ставить.
+	std::string skipped;
 };
 
 // Порядок записей в индексе: имя побайтово, при равных именах — числовой arch.
@@ -47,8 +60,9 @@ bool archFromName(const std::string& name, uint8_t& arch);
 
 enum class FindResult {
 	Found,
+	Skipped,											// запись есть, но этот клиент её пропускает; причина — в error
 	NotFound,
-	Corrupt,
+	Corrupt,											// нарушена структура
 };
 
 // Индекс в памяти. Владеет буфером файла, поэтому записи из него не висят на чужой памяти.
@@ -59,18 +73,19 @@ public:
 	// До проверки подписи ни один байт тела не попадает в распаковщик или разбор.
 	bool open(std::vector<uint8_t> file, std::string& error, const IndexTrust& trust = builtInTrust());
 
-	// Полная проверка всех записей и порядка сортировки. Вызывается при приёме индекса (sync).
-	bool validateAll(std::string& error) const;
+	// Проверка всех записей при приёме индекса (sync): структура — у всех, нарушение отвергает индекс;
+	// значения — у всех, непрошедшая запись только пропускается (DESIGN.md §6.2). skipped — сколько.
+	bool validateAll(std::string& error, uint32_t* skipped = nullptr) const;
 
 	uint32_t count() const;
 	uint64_t generatedAt() const;
 	uint8_t keyId() const;								// key_id конверта; KEY_ID_UNSIGNED — без подписи
 
-	// Запись i, полностью проверенная.
+	// Запись i. false — нарушена структура; запись, которую клиент пропускает, — true и out.skipped.
 	bool record(uint32_t i, IndexRecord& out, std::string& error) const;
 
-	// Двоичный поиск по (name, arch). Границы проверяются у каждой просмотренной записи,
-	// строки целиком — только у найденной.
+	// Двоичный поиск по (name, arch) — по байтам имени, без проверки значений. Границы проверяются
+	// у каждой просмотренной записи, значения — только у найденной.
 	FindResult find(const std::string& name, uint8_t arch, IndexRecord& out, std::string& error) const;
 
 private:

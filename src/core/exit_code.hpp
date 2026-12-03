@@ -9,6 +9,7 @@ enum class ExitCode : int {
 	Integrity = 4,										// хэш, подпись, откат индекса, недопустимые данные репозитория
 	NotFound = 5,										// пакет не найден
 	Locked = 6,											// работает другой flan
+	NeedsNewer = 7,										// запись индекса пропущена этим клиентом: нужна более новая версия flan
 };
 
 inline int exitWith(ExitCode code) {

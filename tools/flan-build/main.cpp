@@ -521,8 +521,11 @@ namespace {
 					return 1;
 				}
 
-				const std::string oldHash = found == FindResult::Found ? toHex(old.sha256, sizeof(old.sha256)) : "";
-				if (found == FindResult::Found && old.url == target.url && oldHash != archive.sha256) {
+				// Запись, которую этот flan-build пропустил бы (её сделал более новый генератор), — тоже предыдущая:
+				// URL и хэш в ней прочитаны, правило «тот же URL — тот же файл» действует и для неё.
+				const bool known = found == FindResult::Found || found == FindResult::Skipped;
+				const std::string oldHash = known ? toHex(old.sha256, sizeof(old.sha256)) : "";
+				if (known && old.url == target.url && oldHash != archive.sha256) {
 					if (!force) {
 						std::cerr << "Error: " << label << "the file at the same URL has changed since the previous index." << std::endl;
 						std::cerr << "  url:      " << target.url << std::endl;
@@ -692,8 +695,14 @@ namespace {
 		// Самопроверка: собранный файл читается тем же кодом и с теми же встроенными ключами,
 		// что и в клиенте, и каждая сборка находится с теми же данными, что ушли в запись.
 		IndexView check;
-		if (!check.open(file, error) || !check.validateAll(error)) {
+		uint32_t skippedByClient = 0;
+		if (!check.open(file, error) || !check.validateAll(error, &skippedByClient)) {
 			std::cerr << "Error: the generated index is rejected by the client validator: " << error << std::endl;
+			return 1;
+		}
+		// Генератор пишет только то, что клиент той же версии ставит (DESIGN.md §6.2).
+		if (skippedByClient != 0) {
+			std::cerr << "Error: the client of this version would skip " << skippedByClient << " record(s) of the generated index." << std::endl;
 			return 1;
 		}
 

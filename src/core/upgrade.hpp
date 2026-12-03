@@ -28,5 +28,5 @@ inline std::string parseVersionLine(const std::string& output) {
 		return std::string();
 	}
 	const std::string version = line.substr(prefix.size(), space - prefix.size());
-	return isSafeName(version) ? version : std::string();
+	return isSafeVersion(version) ? version : std::string();
 }

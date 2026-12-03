@@ -408,7 +408,7 @@ bool ZipArchive::open(const std::string& path, std::string& error) {
 		}
 		unpackedSize_ += entry.size;
 		if (unpackedSize_ > MAX_UNPACKED_SIZE) {
-			error = "the archive unpacks to more than 2 GB";
+			error = "the archive unpacks to more than 4 GiB";
 			return false;
 		}
 

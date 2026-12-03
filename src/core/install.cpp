@@ -71,7 +71,7 @@ namespace {
 		const size_t slash = entry.find('\\');
 		name = entry.substr(0, slash);
 		dir = slash == std::string::npos ? std::string() : entry.substr(slash + 1);
-		return isSafePackageName(name) && (slash == std::string::npos || isSafeName(dir));
+		return isSafePackageName(name) && (slash == std::string::npos || isSafeVersion(dir));
 	}
 
 	bool exists(const std::string& path) {
@@ -116,7 +116,7 @@ namespace {
 		}
 
 		dir = version + "-" + sha256.substr(0, 8);
-		if (!isSafeName(dir)) {
+		if (!isSafeVersion(dir)) {
 			error = "cannot choose a directory name for version " + version;
 			return false;
 		}
@@ -233,22 +233,28 @@ ExitCode findBuildForThisSystem(const IndexView& index, const std::string& name,
 		return ExitCode::Error;
 	}
 
-	FindResult found = FindResult::NotFound;
+	// Первая поддерживаемая сборка в порядке предпочтения. Сборку, которую этот клиент пропускает
+	// (DESIGN.md §6.2), заменяет следующая архитектура; если других нет — нужна более новая версия.
+	std::string skipped;
 	for (const uint8_t arch : archs) {
-		found = index.find(name, arch, entry, error);
-		if (found != FindResult::NotFound) {
-			break;
+		const FindResult found = index.find(name, arch, entry, error);
+		if (found == FindResult::Found) {
+			return ExitCode::Ok;
+		}
+		if (found == FindResult::Corrupt) {
+			error = "the local index is corrupted (" + error + "). Run 'flan sync' to fetch it again";
+			return ExitCode::Integrity;
+		}
+		if (found == FindResult::Skipped && skipped.empty()) {
+			skipped = error;
 		}
 	}
-	if (found == FindResult::Corrupt) {
-		error = "the local index is corrupted (" + error + "). Run 'flan sync' to fetch it again";
-		return ExitCode::Integrity;
+	if (!skipped.empty()) {
+		error = "package '" + name + "' needs a newer version of flan (" + skipped + "). Run 'flan upgrade flan'";
+		return ExitCode::NeedsNewer;
 	}
-	if (found == FindResult::NotFound) {
-		error = "package '" + name + "' is not in the index for this architecture";
-		return ExitCode::NotFound;
-	}
-	return ExitCode::Ok;
+	error = "package '" + name + "' is not in the index for this architecture";
+	return ExitCode::NotFound;
 }
 
 ExitCode fetchArchive(const FlanPaths& paths, const IndexRecord& entry, const std::string& sha256,

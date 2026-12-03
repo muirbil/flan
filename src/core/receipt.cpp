@@ -85,11 +85,11 @@ bool parseReceipt(const std::string& text, Receipt& out, std::string& error) {
 		error = "unsafe name";
 		return false;
 	}
-	if (!isSafeName(out.version)) {
+	if (!isSafeVersion(out.version)) {
 		error = "unsafe version";
 		return false;
 	}
-	if (!isSafeName(out.dir)) {
+	if (!isSafeVersion(out.dir)) {
 		error = "unsafe dir";
 		return false;
 	}

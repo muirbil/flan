@@ -8,7 +8,7 @@
 // что отверг бы клиент, тем же кодом. Только stored и deflate (tinfl), без ZIP64.
 // Все имена проверяются в open, до записи хотя бы одного байта.
 
-constexpr uint64_t MAX_UNPACKED_SIZE = 2ull * 1024 * 1024 * 1024;	// суммарно на архив
+constexpr uint64_t MAX_UNPACKED_SIZE = 4ull * 1024 * 1024 * 1024;	// суммарно на архив; с 0.5.0 (до него — 2 ГиБ)
 constexpr uint64_t MAX_COMPRESSION_RATIO = 1000;					// на одну запись
 
 struct ZipEntry {

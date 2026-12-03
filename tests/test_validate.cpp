@@ -39,6 +39,15 @@ void runValidateTests() {
 	check(!isSafeName(std::string(MAX_NAME_LENGTH + 1, 'a')), "isSafeName(65 chars) denied");
 	check(!isSafeName(std::string("a\0b", 3)), "isSafeName(embedded NUL) denied");
 
+	// Версия (с 0.5.0): как isSafeName, но с '+'.
+	beginSuite("isSafeVersion");
+	nameTable("isSafeVersion", isSafeVersion, {
+		{ "25.0.1+8", true }, { "1.0+build.5", true }, { "15.2.0", true }, { "1.0-rc1", true },
+		{ "+1", true }, { "", false }, { ".1", false }, { "-1", false }, { "1.", false },
+		{ "1 0", false }, { "1/0", false }, { "1\\0", false }, { "..", false }, { "1;0", false },
+		{ "1%2B8", false }, { "con", false }, { "1&0", false }, { "1\"0", false },
+	});
+
 	beginSuite("isSafePackageName");
 	nameTable("isSafePackageName", isSafePackageName, {
 		{ "ripgrep", true }, { "7zip", true }, { "python3.12", true },

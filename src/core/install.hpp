@@ -6,7 +6,8 @@
 #include "flan/index.hpp"
 
 // Шаг 1 транзакции (DESIGN.md §7.6): сборка для архитектуры ОС (на x64 — x64, иначе x86).
-// Ok; NotFound; Integrity — индекс повреждён; Error — архитектура не поддерживается. error — для вывода.
+// Ok; NotFound; NeedsNewer — есть только сборки, которые этот клиент пропускает (§6.2);
+// Integrity — индекс повреждён; Error — архитектура не поддерживается. error — для вывода.
 ExitCode findBuildForThisSystem(const IndexView& index, const std::string& name, IndexRecord& entry, std::string& error);
 
 // Шаг 3 (DESIGN.md §7.6, §7.2): файл пакета в cache\<sha256>. Готовый и целый — без сети; иначе загрузка

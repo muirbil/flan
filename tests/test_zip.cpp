@@ -338,9 +338,9 @@ namespace {
 	}
 
 	void testLimits() {
-		// Сумма > 2 ГБ: размеры в центральном каталоге подделаны, данные короткие.
+		// Сумма > 4 ГиБ (предел с 0.5.0): размеры в центральном каталоге подделаны, данные короткие.
 		// Данные несжимаемые (~1.6 МБ сжатыми), так что коэффициент ~940 не срабатывает,
-		// а сумма заявленных размеров — 2.8 ГБ.
+		// а сумма заявленных размеров — 4.2 ГиБ. ZIP64 нет, поэтому каждая запись меньше 4 ГиБ.
 		std::string noise(1600000, '\0');
 		uint32_t state = 12345;
 		for (char& c : noise) {
@@ -349,8 +349,9 @@ namespace {
 		}
 		TestEntry huge1 = file("1", noise);
 		TestEntry huge2 = file("2", noise);
-		huge1.size = huge2.size = 0x5A000000;					// по 1.4 ГБ, вместе 2.8 ГБ
-		expectRejected("more than 2 GB unpacked in total", buildZip({ huge1, huge2 }), "2 GB");
+		TestEntry huge3 = file("3", noise);
+		huge1.size = huge2.size = huge3.size = 0x5A000000;		// по 1.4 ГиБ, вместе 4.2 ГиБ
+		expectRejected("more than 4 GiB unpacked in total", buildZip({ huge1, huge2, huge3 }), "4 GiB");
 
 		const std::string zeros(3000000, '\0');
 		expectRejected("compression ratio above 1000", buildZip({ file("zeros.bin", zeros) }), "ratio");

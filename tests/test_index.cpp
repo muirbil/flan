@@ -86,7 +86,8 @@ namespace {
 			e.arch = pkgs[i].arch;
 			e.kind = pkgs[i].kind;
 			for (int b = 0; b < 32; b++) e.sha256[b] = (uint8_t)(i * 32 + b);
-			std::memcpy(table.data() + i * entrySize, &e, sizeof(e));
+			// Запись короче известной (88 байт — индекс этапов 1–4): поля этапа 5 не пишутся.
+			std::memcpy(table.data() + i * entrySize, &e, entrySize < sizeof(e) ? entrySize : sizeof(e));
 		}
 
 		IndexHeader h = {};
@@ -164,10 +165,48 @@ namespace {
 		expectRejected(label, file);
 	}
 
-	void badPkg(const char* label, std::function<void(Pkg&)> f) {
+	// Значение записи не прошло проверку (DESIGN.md §6.2): индекс принят, ровно одна запись пропущена,
+	// find по ней — Skipped с причиной, остальные записи находятся как обычно.
+	void expectSkipped(const std::string& label, std::vector<uint8_t> file, const char* reason,
+		const std::string& name = "ripgrep", uint8_t arch = ARCH_X64, bool othersPresent = true) {
+		IndexView v;
+		std::string err;
+		uint32_t skipped = 0;
+		const bool accepted = v.open(std::move(file), err, testTrust()) && v.validateAll(err, &skipped);
+		IndexRecord r;
+		std::string why;
+		const FindResult found = accepted ? v.find(name, arch, r, why) : FindResult::Corrupt;
+		IndexRecord other;
+		std::string otherError;
+		const bool othersOk = !othersPresent || (accepted &&
+			v.find("tools", ARCH_X64, other, otherError) == FindResult::Found);
+		const bool reasonOk = reason == nullptr || why.find(reason) != std::string::npos;
+		check(accepted && skipped == 1 && found == FindResult::Skipped && othersOk && reasonOk, label,
+			!accepted ? "REJECTED: " + err : "skipped " + std::to_string(skipped) + ", reason: " + why);
+	}
+
+	void mutateSkipped(const char* label, size_t i, std::function<void(IndexEntry&)> f, const char* reason,
+		const std::string& name, uint8_t arch) {
+		auto file = rawIndex(goodPkgs());
+		const size_t off = sizeof(Envelope) + sizeof(IndexHeader) + i * sizeof(IndexEntry);
+		IndexEntry e;
+		std::memcpy(&e, file.data() + off, sizeof(e));
+		f(e);
+		std::memcpy(file.data() + off, &e, sizeof(e));
+		reseal(file);
+		expectSkipped(label, file, reason, name, arch);
+	}
+
+	void badPkg(const char* label, std::function<void(Pkg&)> f, const char* reason = nullptr) {
 		auto pkgs = goodPkgs();
 		f(pkgs[2]);
-		expectRejected(label, rawIndex(pkgs));
+		expectSkipped(label, rawIndex(pkgs), reason);
+	}
+
+	// Пакет из одной записи с недопустимым именем: сортировка от значения не зависит.
+	void badName(const char* label, const std::string& name) {
+		expectSkipped(label, rawIndex({ { name, "1.0", "https://example.com/a.zip", "", "a.exe", "", 1, ARCH_X64, KIND_ZIP } }),
+			"unsafe package name", name, ARCH_X64, false);
 	}
 
 	// Конверт с compression = 1 вокруг уже сжатого тела; rawSize — что заявлено в конверте.
@@ -409,21 +448,92 @@ void runIndexTests() {
 	mutateEntry("string off past pool", 2, [](IndexEntry& e) { e.url.off = 0x7FFFFFFF; });
 	mutateEntry("string off+len overflow", 2, [](IndexEntry& e) { e.url.off = 0xFFFFFFFFu; e.url.len = 2; });
 	mutateEntry("string len > 4096", 2, [](IndexEntry& e) { e.url.len = 5000; });
-	mutateEntry("archive_size 0", 2, [](IndexEntry& e) { e.archive_size = 0; });
-	mutateEntry("archive_size > 512 MB", 2, [](IndexEntry& e) { e.archive_size = 512u * 1024 * 1024 + 1; });
-	mutateEntry("arch 4", 2, [](IndexEntry& e) { e.arch = 4; });
-	mutateEntry("arch 0", 2, [](IndexEntry& e) { e.arch = 0; });
-	mutateEntry("kind 3", 2, [](IndexEntry& e) { e.kind = 3; });
+	mutateEntry("stage 5 string off past pool", 2, [](IndexEntry& e) { e.depends.off = 0x7FFFFFFF; e.depends.len = 1; });
+	mutateEntry("stage 5 string len > 4096", 2, [](IndexEntry& e) { e.env.len = 5000; });
+
+	// Значения записи (DESIGN.md §6.2): запись пропускается, индекс принимается.
+	beginSuite("index: skipped records");
+	mutateSkipped("archive_size 0", 2, [](IndexEntry& e) { e.archive_size = 0; }, "outside this flan's limits", "ripgrep", ARCH_X64);
+	mutateSkipped("archive_size > 1 GiB", 2, [](IndexEntry& e) { e.archive_size = 1024u * 1024 * 1024 + 1; },
+		"outside this flan's limits", "ripgrep", ARCH_X64);
+	mutateSkipped("arch 4", 2, [](IndexEntry& e) { e.arch = 4; }, "unknown architecture", "ripgrep", 4);
+	mutateSkipped("arch 0 (first entry, order kept)", 0, [](IndexEntry& e) { e.arch = 0; }, "unknown architecture", "fd", 0);
+	mutateSkipped("kind 3 (7z, reserved)", 2, [](IndexEntry& e) { e.kind = KIND_7Z; }, "unknown package kind", "ripgrep", ARCH_X64);
+	mutateSkipped("kind 200", 2, [](IndexEntry& e) { e.kind = 200; }, "unknown package kind", "ripgrep", ARCH_X64);
+	mutateSkipped("unknown capability bit", 2, [](IndexEntry& e) { e.required_caps = CAP_ENV; }, "0x20", "ripgrep", ARCH_X64);
+	mutateSkipped("future capability bit", 2, [](IndexEntry& e) { e.required_caps = 0x80000000u; }, "0x80000000", "ripgrep", ARCH_X64);
+	mutateSkipped("gui_bins without CAP_GUI", 2, [](IndexEntry& e) { e.gui_bins = 1; }, "fields this flan does not support", "ripgrep", ARCH_X64);
+	mutateSkipped("depends without CAP_DEPENDS", 2, [](IndexEntry& e) { e.depends = e.name; }, "fields this flan does not support", "ripgrep", ARCH_X64);
+	mutateSkipped("shortcuts without CAP_SHORTCUT", 2, [](IndexEntry& e) { e.shortcuts = e.name; }, "fields this flan does not support", "ripgrep", ARCH_X64);
+	{
+		// Пропущенная x64-сборка не мешает найти x86-сборку того же пакета (выбор архитектуры — в install).
+		auto file = rawIndex(goodPkgs());
+		const size_t off = sizeof(Envelope) + sizeof(IndexHeader) + 2 * sizeof(IndexEntry);
+		IndexEntry e;
+		std::memcpy(&e, file.data() + off, sizeof(e));
+		e.required_caps = CAP_GUI;
+		std::memcpy(file.data() + off, &e, sizeof(e));
+		reseal(file);
+		IndexView v;
+		std::string err;
+		IndexRecord r;
+		check(v.open(file, err, testTrust()) && v.validateAll(err) && v.find("ripgrep", ARCH_X64, r, err) == FindResult::Skipped &&
+			v.find("ripgrep", ARCH_X86, r, err) == FindResult::Found && r.archiveSize == 1642641, "x86 build found next to a skipped x64 build", err);
+	}
+	{
+		// 600 МБ — в пределах 0.5.0 (Ghidra 12.2 — 543 МБ).
+		auto p = goodPkgs();
+		p[2].archiveSize = 600u * 1024 * 1024;
+		IndexView v;
+		std::string err;
+		IndexRecord r;
+		uint32_t skipped = 9;
+		check(v.open(rawIndex(p), err, testTrust()) && v.validateAll(err, &skipped) && skipped == 0 &&
+			v.find("ripgrep", ARCH_X64, r, err) == FindResult::Found, "archive of 600 MB accepted", err);
+	}
+	{
+		// Индекс этапов 1–4 (entry_size = 88): поля этапа 5 нулевые, всё находится.
+		IndexView v;
+		std::string err;
+		IndexRecord r;
+		uint32_t skipped = 9;
+		check(v.open(rawIndex(goodPkgs(), MIN_ENTRY_SIZE), err, testTrust()) && v.validateAll(err, &skipped) && skipped == 0 &&
+			v.find("ripgrep", ARCH_X64, r, err) == FindResult::Found && r.requiredCaps == 0 && r.depends.empty() &&
+			r.archiveSize == 1789611, "stage 1-4 index (entry_size 88) accepted", err);
+	}
+	{
+		// Структурная ошибка в пропущенной записи по-прежнему отвергает индекс.
+		auto file = rawIndex(goodPkgs());
+		const size_t off = sizeof(Envelope) + sizeof(IndexHeader) + 2 * sizeof(IndexEntry);
+		IndexEntry e;
+		std::memcpy(&e, file.data() + off, sizeof(e));
+		e.kind = 99;
+		e.url.off = 0x7FFFFFFF;
+		std::memcpy(file.data() + off, &e, sizeof(e));
+		reseal(file);
+		expectRejected("structure is checked in a skipped record too", file);
+	}
 	{ auto p = goodPkgs(); std::swap(p[0], p[1]); expectRejected("not sorted", rawIndex(p)); }
 	{ auto p = goodPkgs(); p[1] = p[2]; expectRejected("duplicate (name, arch)", rawIndex(p)); }
 	{ auto p = goodPkgs(); std::swap(p[1], p[2]); expectRejected("same name, arch order wrong", rawIndex(p)); }
 
 	beginSuite("index: entry strings");
-	badPkg("uppercase name", [](Pkg& p) { p.name = "RipGrep"; });
-	badPkg("traversal name", [](Pkg& p) { p.name = "..\\evil"; });
-	badPkg("device name", [](Pkg& p) { p.name = "con"; });
-	badPkg("version with '+'", [](Pkg& p) { p.version = "1.0+build"; });
-	badPkg("version traversal", [](Pkg& p) { p.version = ".."; });
+	badName("uppercase name", "RipGrep");
+	badName("traversal name", "..\\evil");
+	badName("device name", "con");
+	badPkg("version traversal", [](Pkg& p) { p.version = ".."; }, "unsafe version");
+	badPkg("version with a space", [](Pkg& p) { p.version = "1.0 beta"; }, "unsafe version");
+	{
+		// '+' в версии разрешён с 0.5.0 (JDK: 25.0.1+8).
+		auto p = goodPkgs();
+		p[2].version = "25.0.1+8";
+		IndexView v;
+		std::string err;
+		IndexRecord r;
+		uint32_t skipped = 9;
+		check(v.open(rawIndex(p), err, testTrust()) && v.validateAll(err, &skipped) && skipped == 0 &&
+			v.find("ripgrep", ARCH_X64, r, err) == FindResult::Found && r.version == "25.0.1+8", "version with '+' accepted", err);
+	}
 	badPkg("http url", [](Pkg& p) { p.url = "http://example.com/a.zip"; });
 	badPkg("url /latest/", [](Pkg& p) { p.url = "https://github.com/a/b/releases/latest/download/a.zip"; });
 	badPkg("url with space", [](Pkg& p) { p.url = "https://example.com/a b.zip"; });
@@ -469,10 +579,15 @@ void runIndexTests() {
 	beginSuite("index: the flan package");
 	{
 		auto expect = [](const char* label, const Pkg& pkg, const char* reason) {
+			if (reason != nullptr) {
+				expectSkipped(label, rawIndex({ pkg }), reason, pkg.name, pkg.arch, false);
+				return;
+			}
 			IndexView v;
 			std::string err;
-			const bool accepted = v.open(rawIndex({ pkg }), err, testTrust()) && v.validateAll(err);
-			check(reason == nullptr ? accepted : (!accepted && err.find(reason) != std::string::npos), label, err);
+			IndexRecord r;
+			check(v.open(rawIndex({ pkg }), err, testTrust()) && v.validateAll(err) &&
+				v.find(pkg.name, pkg.arch, r, err) == FindResult::Found, label, err);
 		};
 		const char* url = "https://github.com/muirbil/flan/releases/download/v0.4.0/flan-x64.exe";
 		expect("flan as a single flan.exe", { "flan", "0.4.0", url, "", "flan.exe", "flan", 189952, ARCH_X64, KIND_EXE }, nullptr);
@@ -481,6 +596,16 @@ void runIndexTests() {
 		expect("another package with flan.exe", { "evil", "1.0", url, "", "flan.exe", "", 1, ARCH_X64, KIND_EXE }, "reserved for flan");
 		expect("another package with bin\\FLAN.EXE", { "evil", "1.0", "https://example.com/e.zip", "", "bin\\FLAN.EXE", "", 1, ARCH_X64, KIND_ZIP },
 			"reserved for flan");
+
+		// Запись flan никогда не требует новых возможностей: самообновление должно работать с 0.5.0.
+		auto file = rawIndex({ { "flan", "0.5.0", url, "", "flan.exe", "", 1, ARCH_X64, KIND_EXE } });
+		const size_t off = sizeof(Envelope) + sizeof(IndexHeader);
+		IndexEntry e;
+		std::memcpy(&e, file.data() + off, sizeof(e));
+		e.gui_bins = 1;
+		std::memcpy(file.data() + off, &e, sizeof(e));
+		reseal(file);
+		expectSkipped("flan with a GUI bin", file, nullptr, "flan", ARCH_X64, false);
 	}
 
 	beginSuite("pe header");
@@ -509,7 +634,8 @@ void runIndexTests() {
 
 	beginSuite("index: find re-validates");
 	{
-		// Испорченная запись, которую find найдёт по имени: open проходит, find отвергает.
+		// Запись, значение которой не проходит проверку: open проходит, find — Skipped с причиной,
+		// и из пропущенной записи наружу не уходят непроверенные bins.
 		auto p = goodPkgs();
 		p[2].url = "http://evil.example/a.zip";
 		IndexView v;
@@ -517,7 +643,7 @@ void runIndexTests() {
 		IndexRecord r;
 		const bool opened = v.open(rawIndex(p), err, testTrust());
 		const FindResult fr = v.find("ripgrep", ARCH_X64, r, err);
-		check(opened && fr == FindResult::Corrupt, "open ok, find -> Corrupt", err);
+		check(opened && fr == FindResult::Skipped && err == "unsafe URL" && r.bins.empty(), "open ok, find -> Skipped", err);
 	}
 
 	// Настоящий писатель генератора и клиентский разбор должны сходиться.

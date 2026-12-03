@@ -167,7 +167,8 @@ ExitCode syncIndex(const FlanPaths& paths) {
 
 	// Шаги 1–5 §6.1 (размер, конверт, подпись, распаковка, разбор) и полная проверка всех записей (§6.2).
 	IndexView view;
-	if (!view.open(std::move(file), error) || !view.validateAll(error)) {
+	uint32_t skipped = 0;
+	if (!view.open(std::move(file), error) || !view.validateAll(error, &skipped)) {
 		deleteFile(candidate);
 		con::err << "Error: the received index is rejected: " << error << ". The current index is kept." << con::endl;
 		return ExitCode::Integrity;
@@ -214,7 +215,7 @@ ExitCode syncIndex(const FlanPaths& paths) {
 	std::set<std::string> packages;
 	for (uint32_t i = 0; i < view.count(); i++) {
 		IndexRecord record;
-		if (view.record(i, record, error)) {
+		if (view.record(i, record, error) && record.skipped.empty()) {
 			packages.insert(record.name);
 		}
 	}
@@ -226,8 +227,11 @@ ExitCode syncIndex(const FlanPaths& paths) {
 		con::err << "Warning: cannot write " << paths.state << "\\index.state; the next sync will download the index in full." << con::endl;
 	}
 
-	con::out << "Index updated: " << packages.size() << " package(s), " << view.count() << " build(s), generated "
+	con::out << "Index updated: " << packages.size() << " package(s), " << (view.count() - skipped) << " build(s), generated "
 		<< formatUnixTime(view.generatedAt());
+	if (skipped > 0) {
+		con::out << "; " << skipped << " build(s) skipped: they need a newer flan";
+	}
 	if (!source.local) {
 		con::out << "; " << received << " bytes downloaded";
 	}
