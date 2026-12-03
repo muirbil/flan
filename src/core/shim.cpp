@@ -4,6 +4,7 @@
 #include <windows.h>
 #include "core/shim.hpp"
 #include "flan/fs.hpp"
+#include "flan/pe.hpp"
 #include "flan/resource.h"
 #include "flan/validate.hpp"
 
@@ -12,6 +13,7 @@ namespace {
 	const char* BAT_OWNER_PREFIX = "rem package=";
 	const char* TARGET_KEY = "target=";
 	const char* PACKAGE_KEY = "package=";
+	const char* KIND_KEY = "kind=";
 
 	std::vector<std::string> splitLines(const std::string& text, size_t limit) {
 		std::vector<std::string> lines;
@@ -66,13 +68,19 @@ namespace {
 	}
 }
 
-std::string formatShimFile(const std::string& target, const std::string& package) {
-	return std::string(TARGET_KEY) + target + "\n" + PACKAGE_KEY + package + "\n";
+std::string formatShimFile(const std::string& target, const std::string& package, bool gui) {
+	return std::string(TARGET_KEY) + target + "\n" + PACKAGE_KEY + package + "\n" + (gui ? std::string(KIND_KEY) + "gui\n" : "");
 }
 
 bool parseShimFile(const std::string& text, std::string& target, std::string& package) {
+	bool gui = false;
+	return parseShimFile(text, target, package, gui);
+}
+
+bool parseShimFile(const std::string& text, std::string& target, std::string& package, bool& gui) {
 	target.clear();
 	package.clear();
+	gui = false;
 
 	bool haveTarget = false;
 	bool havePackage = false;
@@ -84,6 +92,10 @@ bool parseShimFile(const std::string& text, std::string& target, std::string& pa
 		else if (startsWith(line, PACKAGE_KEY) && !havePackage) {
 			package = line.substr(std::char_traits<char>::length(PACKAGE_KEY));
 			havePackage = true;
+		}
+		else if (startsWith(line, KIND_KEY)) {
+			// Незнакомый вид (из будущей версии) — как консольная команда: прослойка сама решит по своему заголовку.
+			gui = line.substr(std::char_traits<char>::length(KIND_KEY)) == "gui";
 		}
 	}
 
@@ -126,6 +138,14 @@ std::string batShimPath(const FlanPaths& paths, const std::string& command) {
 
 std::string shimReferencePath(const FlanPaths& paths) {
 	return paths.bin + "\\.shim.exe";
+}
+
+std::string shimGuiReferencePath(const FlanPaths& paths) {
+	return paths.bin + "\\.shim-gui.exe";
+}
+
+std::string shimReferencePath(const FlanPaths& paths, bool gui) {
+	return gui ? shimGuiReferencePath(paths) : shimReferencePath(paths);
 }
 
 ShimOwner readShimOwner(const FlanPaths& paths, const std::string& command, std::string& owner) {
@@ -180,45 +200,80 @@ bool embeddedShim(const void*& data, size_t& size) {
 	return data != nullptr;
 }
 
-bool ensureShimReference(const FlanPaths& paths, std::string& error) {
-	const std::string reference = shimReferencePath(paths);
+bool shimReferenceBytes(bool gui, std::string& bytes) {
+	const void* data = nullptr;
+	size_t size = 0;
+	if (!embeddedShim(data, size)) {
+		return false;
+	}
+	bytes.assign(static_cast<const char*>(data), size);
+	return !gui || setPeSubsystem(reinterpret_cast<uint8_t*>(&bytes[0]), bytes.size(), PE_SUBSYSTEM_GUI);
+}
+
+bool ensureShimReference(const FlanPaths& paths, bool gui, std::string& error) {
+	const std::string reference = shimReferencePath(paths, gui);
 	if (isRegularFile(reference)) {
 		return true;
 	}
 
-	const void* data = nullptr;
-	size_t size = 0;
-	if (!embeddedShim(data, size)) {
+	std::string bytes;
+	if (!shimReferenceBytes(gui, bytes)) {
 		error = "this flan.exe carries no shim (built without its resource)";
 		return false;
 	}
-	if (!saveFileAtomically(reference, std::string(static_cast<const char*>(data), size))) {
+	if (!saveFileAtomically(reference, bytes)) {
 		error = "cannot write " + reference;
 		return false;
 	}
 	return true;
 }
 
-bool writeShim(const FlanPaths& paths, const std::string& command, const std::string& target,
-	const std::string& package, std::string& error) {
+namespace {
 
-	if (!ensureShimReference(paths, error)) {
+	// Ссылка на эталон: жёсткая, а на не-NTFS и после 1023 ссылок — копия.
+	bool linkToReference(const std::string& exe, const std::string& reference) {
+		return CreateHardLinkW(extendedPath(exe).c_str(), extendedPath(reference).c_str(), NULL) ||
+			copyFile(reference, exe, false);
+	}
+}
+
+bool writeShim(const FlanPaths& paths, const std::string& command, const std::string& target,
+	const std::string& package, bool gui, std::string& error) {
+
+	if (!ensureShimReference(paths, gui, error)) {
 		return false;
 	}
 
+	// Тип команды до записи: сменился (обновление сделало программу GUI или наоборот) — ссылку перевешиваем.
 	const std::string shimFile = shimFilePath(paths, command);
-	if (!saveFileAtomically(shimFile, formatShimFile(target, package))) {
+	std::string oldText;
+	std::string oldTarget;
+	std::string oldPackage;
+	bool oldGui = gui;
+	const bool hadShim = readSmallFile(shimFile, oldText) && parseShimFile(oldText, oldTarget, oldPackage, oldGui);
+
+	if (!saveFileAtomically(shimFile, formatShimFile(target, package, gui))) {
 		error = "cannot write " + shimFile;
 		return false;
 	}
 
-	// Ссылка уже есть — это наша прослойка (владельца проверил вызывающий), она лишь прочитает новый .shim.
+	// Ссылка уже есть того же типа — это наша прослойка (владельца проверил вызывающий), она лишь прочитает
+	// новый .shim. Другого типа — новая ссылка рядом, старое имя удаляется или уезжает в tmp\ (занято
+	// работающей программой), новая встаёт на место.
 	const std::string exe = shimExePath(paths, command);
+	const std::string reference = shimReferencePath(paths, gui);
 	if (!pathExists(exe)) {
-		const std::string reference = shimReferencePath(paths);
-		if (!CreateHardLinkW(extendedPath(exe).c_str(), extendedPath(reference).c_str(), NULL) &&
-			!copyFile(reference, exe, false)) {
+		if (!linkToReference(exe, reference)) {
 			error = "cannot create " + exe + " (code " + std::to_string(GetLastError()) + ")";
+			return false;
+		}
+	}
+	else if (hadShim && oldGui != gui) {
+		const std::string fresh = exe + ".new";
+		deleteFile(fresh);
+		if (!linkToReference(fresh, reference) || (!deleteFile(exe) && !moveAside(paths, exe)) || !moveFile(fresh, exe, false)) {
+			error = "cannot switch " + exe + " to the " + (gui ? "GUI" : "console") + " shim (code " + std::to_string(GetLastError()) + ")";
+			deleteFile(fresh);
 			return false;
 		}
 	}

@@ -5,6 +5,7 @@
 #include "build.hpp"
 #include "flan/fs.hpp"
 #include "flan/http.hpp"
+#include "flan/pe.hpp"
 #include "flan/sha256.hpp"
 #include "flan/validate.hpp"
 #include "flan/zip.hpp"
@@ -71,9 +72,14 @@ bool findInCache(const fs::path& cacheDir, const std::string& sha256, CachedArch
 
 namespace {
 
+	bool isGuiHead(const std::vector<uint8_t>& head) {
+		uint16_t subsystem = 0;
+		return peSubsystem(head.data(), head.size(), subsystem) && subsystem == PE_SUBSYSTEM_GUI;
+	}
+
 	// Одиночный .exe: проверяется заголовок PE. Заголовок лежит в начале файла,
 	// поэтому хватает первых 64 КБ; e_lfanew дальше этого — заведомо не обычный .exe.
-	bool verifyExecutable(const std::string& path, uint8_t arch, std::string& error) {
+	bool verifyExecutable(const std::string& path, uint8_t arch, bool& gui, std::string& error) {
 		std::ifstream in(fs::u8path(path), std::ios::binary);		// путь — UTF-8, как в слое fs
 		if (!in) {
 			error = "cannot open the downloaded file";
@@ -82,15 +88,55 @@ namespace {
 
 		std::vector<uint8_t> head(64 * 1024);
 		in.read(reinterpret_cast<char*>(head.data()), (std::streamsize)head.size());
-		return checkPeHeader(head.data(), (size_t)in.gcount(), arch, error);
+		head.resize((size_t)in.gcount());
+		gui = isGuiHead(head);
+		return checkPeHeader(head.data(), head.size(), arch, error);
+	}
+
+	// Начало файла внутри zip — для заголовка PE: запись распаковывается во временный файл, который
+	// удаляется при закрытии.
+	bool zipEntryHead(ZipArchive& archive, const ZipEntry& entry, std::vector<uint8_t>& head, std::string& error) {
+		wchar_t folder[MAX_PATH];
+		static unsigned counter = 0;
+		if (GetTempPathW(MAX_PATH, folder) == 0) {
+			error = "cannot find the temporary folder";
+			return false;
+		}
+		const std::wstring path = std::wstring(folder) + L"flan-build-pe-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+			std::to_wstring(counter++) + L".tmp";
+		const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+			FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+		if (file == INVALID_HANDLE_VALUE) {
+			error = "cannot create a temporary file (code " + std::to_string(GetLastError()) + ")";
+			return false;
+		}
+		bool ok = archive.readEntry(entry, file, error);
+		if (ok) {
+			LARGE_INTEGER start = {};
+			head.resize(64 * 1024);
+			DWORD got = 0;
+			ok = SetFilePointerEx(file, start, NULL, FILE_BEGIN) && ReadFile(file, head.data(), (DWORD)head.size(), &got, NULL);
+			head.resize(ok ? got : 0);
+			if (!ok) {
+				error = "cannot read back an unpacked bin";
+			}
+		}
+		CloseHandle(file);
+		return ok;
 	}
 }
 
 bool verifyPackageContents(const std::string& archivePath, const ArchTarget& target,
-	const std::vector<std::string>& bins, std::string& error) {
+	const std::vector<std::string>& bins, uint8_t& guiBins, std::string& error) {
 
+	guiBins = 0;
 	if (target.kind == KIND_EXE) {
-		return verifyExecutable(archivePath, target.arch, error);
+		bool gui = false;
+		if (!verifyExecutable(archivePath, target.arch, gui, error)) {
+			return false;
+		}
+		guiBins = gui ? 1 : 0;
+		return true;
 	}
 
 	// Тот же zip.cpp, что у клиента (DESIGN.md §8): все запреты §7.3, в том числе предел
@@ -108,10 +154,18 @@ bool verifyPackageContents(const std::string& archivePath, const ArchTarget& tar
 	}
 
 	const std::string prefix = target.extractDir.empty() ? std::string() : target.extractDir + "\\";
-	for (const std::string& bin : bins) {
-		if (findZipFile(archive.entries(), prefix + bin) == nullptr) {
-			error = "bin '" + bin + "' is not a file in the archive (looked for '" + prefix + bin + "')";
+	for (size_t i = 0; i < bins.size(); i++) {
+		const ZipEntry* entry = findZipFile(archive.entries(), prefix + bins[i]);
+		if (entry == nullptr) {
+			error = "bin '" + bins[i] + "' is not a file in the archive (looked for '" + prefix + bins[i] + "')";
 			return false;
+		}
+		std::vector<uint8_t> head;
+		if (!zipEntryHead(archive, *entry, head, error)) {
+			return false;
+		}
+		if (isGuiHead(head)) {
+			guiBins = (uint8_t)(guiBins | (1u << i));
 		}
 	}
 

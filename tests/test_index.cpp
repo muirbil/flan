@@ -2,6 +2,7 @@
 #include "build.hpp"
 #include "signing.hpp"
 #include "flan/index.hpp"
+#include "flan/pe.hpp"
 #include "flan/validate.hpp"
 #include <cstring>
 #include <functional>
@@ -462,7 +463,29 @@ void runIndexTests() {
 	mutateSkipped("kind 200", 2, [](IndexEntry& e) { e.kind = 200; }, "unknown package kind", "ripgrep", ARCH_X64);
 	mutateSkipped("unknown capability bit", 2, [](IndexEntry& e) { e.required_caps = CAP_ENV; }, "0x20", "ripgrep", ARCH_X64);
 	mutateSkipped("future capability bit", 2, [](IndexEntry& e) { e.required_caps = 0x80000000u; }, "0x80000000", "ripgrep", ARCH_X64);
-	mutateSkipped("gui_bins without CAP_GUI", 2, [](IndexEntry& e) { e.gui_bins = 1; }, "fields this flan does not support", "ripgrep", ARCH_X64);
+	mutateSkipped("gui_bins without CAP_GUI", 2, [](IndexEntry& e) { e.gui_bins = 1; }, "disagree", "ripgrep", ARCH_X64);
+	mutateSkipped("CAP_GUI without gui_bins", 2, [](IndexEntry& e) { e.required_caps = CAP_GUI; }, "disagree", "ripgrep", ARCH_X64);
+	mutateSkipped("gui bit of a command that does not exist", 2, [](IndexEntry& e) { e.required_caps = CAP_GUI; e.gui_bins = 2; },
+		"does not exist", "ripgrep", ARCH_X64);
+	{
+		// CAP_GUI с шага 2 этапа 5 — известная возможность: запись ставится, бит команды читается.
+		auto p = goodPkgs();
+		auto file = rawIndex(p);
+		const size_t off = sizeof(Envelope) + sizeof(IndexHeader) + 3 * sizeof(IndexEntry);
+		IndexEntry e;
+		std::memcpy(&e, file.data() + off, sizeof(e));
+		e.required_caps = CAP_GUI;
+		e.gui_bins = 2;										// bin\b.exe из "bin\a.exe;bin\b.exe"
+		std::memcpy(file.data() + off, &e, sizeof(e));
+		reseal(file);
+		IndexView v;
+		std::string err;
+		IndexRecord r;
+		uint32_t skipped = 9;
+		check(v.open(file, err, testTrust()) && v.validateAll(err, &skipped) && skipped == 0 &&
+			v.find("tools", ARCH_X64, r, err) == FindResult::Found && r.guiBins == 2 && r.requiredCaps == CAP_GUI,
+			"CAP_GUI with gui_bins accepted", err);
+	}
 	mutateSkipped("depends without CAP_DEPENDS", 2, [](IndexEntry& e) { e.depends = e.name; }, "fields this flan does not support", "ripgrep", ARCH_X64);
 	mutateSkipped("shortcuts without CAP_SHORTCUT", 2, [](IndexEntry& e) { e.shortcuts = e.name; }, "fields this flan does not support", "ripgrep", ARCH_X64);
 	{
@@ -632,6 +655,37 @@ void runIndexTests() {
 	expectPe("too short", std::vector<uint8_t>(10, 'M'), ARCH_X64, false);
 	expectPe("empty", std::vector<uint8_t>(), ARCH_X64, false);
 
+	// Подсистема в заголовке PE (DESIGN.md §7.4): GUI-эталон прослойки и gui_bins в flan-build.
+	beginSuite("pe subsystem");
+	{
+		auto image = [](uint16_t subsystem, uint16_t optionalSize) {
+			std::vector<uint8_t> bytes(512, 0);
+			bytes[0] = 'M';
+			bytes[1] = 'Z';
+			const uint32_t peOffset = 0x80;
+			std::memcpy(&bytes[0x3C], &peOffset, sizeof(peOffset));
+			std::memcpy(&bytes[peOffset], "PE\0\0", 4);
+			std::memcpy(&bytes[peOffset + 4 + 16], &optionalSize, sizeof(optionalSize));
+			std::memcpy(&bytes[peOffset + 4 + 20 + 68], &subsystem, sizeof(subsystem));
+			return bytes;
+		};
+		uint16_t subsystem = 0;
+		auto console = image(PE_SUBSYSTEM_CONSOLE, 0xF0);
+		check(peSubsystem(console.data(), console.size(), subsystem) && subsystem == PE_SUBSYSTEM_CONSOLE, "console subsystem read");
+		check(setPeSubsystem(console.data(), console.size(), PE_SUBSYSTEM_GUI) &&
+			peSubsystem(console.data(), console.size(), subsystem) && subsystem == PE_SUBSYSTEM_GUI, "subsystem changed to GUI");
+		auto shortOptional = image(PE_SUBSYSTEM_GUI, 60);
+		check(!peSubsystem(shortOptional.data(), shortOptional.size(), subsystem), "optional header too short for the field");
+		auto truncated = image(PE_SUBSYSTEM_GUI, 0xF0);
+		truncated.resize(0x80 + 4 + 20 + 68 + 1);
+		check(!peSubsystem(truncated.data(), truncated.size(), subsystem) && !setPeSubsystem(truncated.data(), truncated.size(), 2),
+			"truncated header");
+		auto noSignature = image(PE_SUBSYSTEM_GUI, 0xF0);
+		noSignature[0x80] = 'X';
+		check(!peSubsystem(noSignature.data(), noSignature.size(), subsystem), "no PE signature");
+		check(!peSubsystem(fakePe(0x8664, 0x0022, 0xFFFFFFF0u).data(), 512, subsystem), "e_lfanew out of bounds");
+	}
+
 	beginSuite("index: find re-validates");
 	{
 		// Запись, значение которой не проходит проверку: open проходит, find — Skipped с причиной,
@@ -680,6 +734,18 @@ void runIndexTests() {
 		for (const uint8_t b : env.signature) zeroSignature = zeroSignature && b == 0;
 		check(env.key_id == TEST_INDEX_KEY && env.compression == COMPRESSION_DEFLATE && !zeroSignature &&
 			env.payload_size + sizeof(Envelope) == file.size(), "signed (key_id 7), deflate-compressed envelope");
+	}
+	{
+		// gui_bins из генератора ставит и CAP_GUI (DESIGN.md §6.2): автор манифеста битов не пишет.
+		std::vector<BuildEntry> entries = { buildEntry("viewer", ARCH_X64, "https://example.com/v.zip", 40) };
+		entries[0].guiBins = 1;
+		std::vector<uint8_t> file;
+		std::string err;
+		IndexView v;
+		IndexRecord r;
+		check(buildIndexFile(entries, 1795000000, testKey(), file, err) && v.open(file, err, testTrust()) && v.validateAll(err) &&
+			v.find("viewer", ARCH_X64, r, err) == FindResult::Found && r.guiBins == 1 && r.requiredCaps == CAP_GUI,
+			"writer: gui_bins with CAP_GUI", err);
 	}
 	{
 		std::vector<uint8_t> file;

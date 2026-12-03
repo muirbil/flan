@@ -7,6 +7,7 @@
 #include "core/shim.hpp"
 #include "flan/console.hpp"
 #include "flan/fs.hpp"
+#include "flan/pe.hpp"
 #include "flan/strings.hpp"
 #include "flan/validate.hpp"
 #include <algorithm>
@@ -388,33 +389,48 @@ namespace {
 
 }
 
+namespace {
+
+	// Тип команды по её .shim (с этапа 5 — строка kind=gui).
+	bool shimIsGui(const FlanPaths& paths, const std::string& command) {
+		std::vector<uint8_t> bytes;
+		bool tooLarge = false;
+		std::string target;
+		std::string package;
+		bool gui = false;
+		return readWholeFile(shimFilePath(paths, command), 4096, bytes, tooLarge) &&
+			parseShimFile(std::string(bytes.begin(), bytes.end()), target, package, gui) && gui;
+	}
+
+	// GUI-программа ли установленный файл — по подсистеме в его заголовке PE (для прослоек, которые
+	// восстанавливаются по квитанции: в ней типа команды нет).
+	bool installedFileIsGui(const std::string& path) {
+		// Заголовок — в начале файла: хватает первых 64 КБ.
+		const HANDLE file = CreateFileW(extendedPath(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL,
+			OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+		if (file == INVALID_HANDLE_VALUE) {
+			return false;
+		}
+		std::vector<uint8_t> head(64 * 1024);
+		DWORD got = 0;
+		const BOOL read = ReadFile(file, head.data(), (DWORD)head.size(), &got, NULL);
+		CloseHandle(file);
+		uint16_t subsystem = 0;
+		return read && peSubsystem(head.data(), got, subsystem) && subsystem == PE_SUBSYSTEM_GUI;
+	}
+}
+
 bool refreshShims(const FlanPaths& paths) {
-	const void* data = nullptr;
-	size_t size = 0;
-	if (!embeddedShim(data, size)) {
+	std::string bytes[2];
+	if (!shimReferenceBytes(false, bytes[0]) || !shimReferenceBytes(true, bytes[1])) {
 		con::err << "Error: this flan.exe carries no shim." << con::endl;
 		return false;
 	}
-	const std::string bytes(static_cast<const char*>(data), size);
-	const std::string reference = shimReferencePath(paths);
 
-	// Новый эталон. Старое имя удаляется (у жёсткой ссылки — можно и при запущенной прослойке)
-	// или уезжает в tmp\; прослойки на старом эталоне продолжают работать до перевешивания.
-	bool ok = true;
-	const bool newReference = !sameContent(reference, bytes);
-	if (newReference) {
-		if (pathExists(reference) && !deleteFile(reference) && !moveAside(paths, reference)) {
-			con::err << "Error: cannot replace " << reference << "." << con::endl;
-			return false;
-		}
-		if (!saveFileAtomically(reference, bytes)) {
-			con::err << "Error: cannot write " << reference << "." << con::endl;
-			return false;
-		}
-	}
-
-	// Каждая прослойка — тот же файл, что эталон (или копия с тем же содержимым на не-NTFS).
-	size_t relinked = 0;
+	// Команды flan в bin\ и их тип: guiFlags[i] — '1', если команда i — GUI.
+	std::vector<std::string> commands;
+	std::string guiFlags;
+	bool anyGui = false;
 	std::vector<DirEntry> entries;
 	listDirectory(extendedPath(paths.bin), entries);
 	for (const DirEntry& entry : entries) {
@@ -428,9 +444,40 @@ bool refreshShims(const FlanPaths& paths) {
 		if (!isSafeName(command) || readShimOwner(paths, command, owner) != ShimOwner::Package) {
 			continue;
 		}
+		const bool gui = shimIsGui(paths, command);
+		anyGui = anyGui || gui;
+		commands.push_back(command);
+		guiFlags += gui ? '1' : '0';
+	}
 
-		const std::string exe = shimExePath(paths, command);
-		if (pathExists(exe) && (sameFile(exe, reference) || sameContent(exe, bytes))) {
+	// Новые эталоны. Старое имя удаляется (у жёсткой ссылки — можно и при запущенной прослойке)
+	// или уезжает в tmp\; прослойки на старом эталоне продолжают работать до перевешивания.
+	// GUI-эталон пишется, только если он уже есть или нужен.
+	bool ok = true;
+	std::vector<std::string> written;
+	for (const bool gui : { false, true }) {
+		const std::string reference = shimReferencePath(paths, gui);
+		if ((gui && !anyGui && !pathExists(reference)) || sameContent(reference, bytes[gui])) {
+			continue;
+		}
+		if (pathExists(reference) && !deleteFile(reference) && !moveAside(paths, reference)) {
+			con::err << "Error: cannot replace " << reference << "." << con::endl;
+			return false;
+		}
+		if (!saveFileAtomically(reference, bytes[gui])) {
+			con::err << "Error: cannot write " << reference << "." << con::endl;
+			return false;
+		}
+		written.push_back(reference);
+	}
+
+	// Каждая прослойка — тот же файл, что эталон своего типа (или копия с тем же содержимым на не-NTFS).
+	size_t relinked = 0;
+	for (size_t i = 0; i < commands.size(); i++) {
+		const bool gui = guiFlags[i] == '1';
+		const std::string reference = shimReferencePath(paths, gui);
+		const std::string exe = shimExePath(paths, commands[i]);
+		if (pathExists(exe) && (sameFile(exe, reference) || sameContent(exe, bytes[gui]))) {
 			continue;
 		}
 
@@ -455,7 +502,10 @@ bool refreshShims(const FlanPaths& paths) {
 		for (const std::string& bin : receipt.bins) {
 			const std::string command = commandNameFromBin(bin);
 			std::string owner;
-			if (readShimOwner(paths, command, owner) != ShimOwner::Package || owner != receipt.name) {
+			// Своя прослойка (целиком или наполовину) или свободное имя — пропавшие оба файла тоже
+			// восстанавливаются; чужая команда не трогается.
+			const ShimOwner state = readShimOwner(paths, command, owner);
+			if (state == ShimOwner::Foreign || (state == ShimOwner::Package && owner != receipt.name)) {
 				continue;
 			}
 			const bool bat = pathExists(batShimPath(paths, command));
@@ -464,7 +514,8 @@ bool refreshShims(const FlanPaths& paths) {
 			}
 			std::string error;
 			const std::string target = "..\\apps\\" + receipt.name + "\\" + receipt.dir + "\\" + bin;
-			if (!writeShim(paths, command, target, receipt.name, error)) {
+			const bool gui = installedFileIsGui(paths.apps + "\\" + receipt.name + "\\" + receipt.dir + "\\" + bin);
+			if (!writeShim(paths, command, target, receipt.name, gui, error)) {
 				con::err << "Error: " << error << "." << con::endl;
 				ok = false;
 				continue;
@@ -473,7 +524,7 @@ bool refreshShims(const FlanPaths& paths) {
 		}
 	}
 
-	if (newReference) {
+	for (const std::string& reference : written) {
 		con::out << "Wrote the shim of this flan to " << reference << "." << con::endl;
 	}
 	if (relinked > 0) {
@@ -486,13 +537,15 @@ bool refreshShims(const FlanPaths& paths) {
 }
 
 bool shimReferenceIsStale(const FlanPaths& paths) {
-	const void* data = nullptr;
-	size_t size = 0;
-	const std::string reference = shimReferencePath(paths);
-	return embeddedShim(data, size) && pathExists(reference) &&
-		!sameContent(reference, std::string(static_cast<const char*>(data), size));
+	for (const bool gui : { false, true }) {
+		std::string bytes;
+		const std::string reference = shimReferencePath(paths, gui);
+		if (shimReferenceBytes(gui, bytes) && pathExists(reference) && !sameContent(reference, bytes)) {
+			return true;
+		}
+	}
+	return false;
 }
-
 namespace {
 	// ----- Длина пути запуска (§7.8, «Длинный путь bin\») -----
 

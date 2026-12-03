@@ -8,6 +8,10 @@
 // 4. Ctrl+C у себя игнорируется обработчиком, возвращающим TRUE. Не SetConsoleCtrlHandler(NULL, TRUE):
 //    этот признак наследуется дочерним процессом, и программа тоже перестала бы реагировать на Ctrl+C.
 // 5. Код выхода — тот же, что у программы.
+//
+// GUI-режим (этап 5): GUI-эталон — копия этого же файла с подсистемой 2 в заголовке PE. Прослойка смотрит
+// свой заголовок и в GUI-режиме не ждёт программу, не создаёт задание и не ставит обработчик Ctrl+C,
+// а ошибку пишет в stderr, если он перенаправлен, иначе показывает через MessageBoxW.
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -42,10 +46,24 @@ namespace {
 		return lstrlenW(text);
 	}
 
+	// GUI-режим — по своему заголовку PE: эталон для GUI-команд — та же прослойка с подсистемой 2.
+	// Свой загруженный образ — не недоверенные данные, смещения берутся как есть.
+	bool guiMode() {
+		const BYTE* base = reinterpret_cast<const BYTE*>(GetModuleHandleW(NULL));
+		const IMAGE_DOS_HEADER* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+		const IMAGE_NT_HEADERS* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+		return nt->OptionalHeader.Subsystem == IMAGE_SUBSYSTEM_WINDOWS_GUI;
+	}
+
+	// stderr есть, если он консоль, файл или канал. У GUI-процесса без перенаправления его нет.
+	bool haveStderr(HANDLE handle) {
+		return handle != NULL && handle != INVALID_HANDLE_VALUE && GetFileType(handle) != FILE_TYPE_UNKNOWN;
+	}
+
 	// Сообщение в stderr: в консоль — UTF-16, при перенаправлении — UTF-8.
 	void writeError(const wchar_t* text) {
 		const HANDLE handle = GetStdHandle(STD_ERROR_HANDLE);
-		if (handle == NULL || handle == INVALID_HANDLE_VALUE) {
+		if (!haveStderr(handle)) {
 			return;
 		}
 		DWORD written = 0;
@@ -61,26 +79,51 @@ namespace {
 		}
 	}
 
-	[[noreturn]] void fail(const wchar_t* what, const wchar_t* detail, DWORD code) {
-		writeError(L"flan shim: ");
-		writeError(what);
-		if (detail != NULL) {
-			writeError(L" ");
-			writeError(detail);
+	// GUI-режим без перенаправленного stderr: окно с ошибкой. user32 — по требованию, чтобы консольная
+	// прослойка по-прежнему импортировала только kernel32; системная библиотека из KnownDLLs.
+	void showError(const wchar_t* text) {
+		typedef int (WINAPI* MessageBoxWFn)(HWND, LPCWSTR, LPCWSTR, UINT);
+		const HMODULE user32 = LoadLibraryW(L"user32.dll");
+		const MessageBoxWFn messageBox = user32 != NULL
+			? reinterpret_cast<MessageBoxWFn>(reinterpret_cast<void*>(GetProcAddress(user32, "MessageBoxW"))) : NULL;
+		if (messageBox != NULL) {
+			messageBox(NULL, text, L"flan", MB_OK | MB_ICONERROR);
 		}
+	}
+
+	[[noreturn]] void fail(const wchar_t* what, const wchar_t* detail, DWORD code) {
+		// Сообщение целиком — одной строкой: в окно его не допишешь по частям.
+		wchar_t number[16];
+		int i = 15;
+		number[i] = L'\0';
 		if (code != 0) {
-			wchar_t number[16];
-			int i = 15;
-			number[i] = L'\0';
 			do {
 				number[--i] = (wchar_t)(L'0' + code % 10);
 				code /= 10;
 			} while (code != 0 && i > 0);
-			writeError(L" (code ");
-			writeError(number + i);
-			writeError(L")");
 		}
-		writeError(L"\r\n");
+		const int size = 32 + length(what) + (detail != NULL ? length(detail) : 0) + 16;
+		wchar_t* message = static_cast<wchar_t*>(allocate((SIZE_T)size * sizeof(wchar_t)));
+		if (message != NULL) {
+			lstrcpyW(message, L"flan shim: ");
+			lstrcatW(message, what);
+			if (detail != NULL) {
+				lstrcatW(message, L" ");
+				lstrcatW(message, detail);
+			}
+			if (number[i] != L'\0') {
+				lstrcatW(message, L" (code ");
+				lstrcatW(message, number + i);
+				lstrcatW(message, L")");
+			}
+			if (guiMode() && !haveStderr(GetStdHandle(STD_ERROR_HANDLE))) {
+				showError(message);
+			}
+			else {
+				lstrcatW(message, L"\r\n");
+				writeError(message);
+			}
+		}
 		ExitProcess(SHIM_FAILED);
 	}
 
@@ -209,7 +252,9 @@ extern "C" void ShimMain() {
 	lstrcpyW(commandLine + programLength + 2, tail);
 
 	// 4. Задание: ребёнок умирает вместе с прослойкой; его собственные потомки в задание не входят.
-	const HANDLE job = CreateJobObjectW(NULL, NULL);
+	//    В GUI-режиме задания нет: прослойка выходит сразу, и программа умерла бы вместе с ней.
+	const bool gui = guiMode();
+	const HANDLE job = gui ? NULL : CreateJobObjectW(NULL, NULL);
 	if (job != NULL) {
 		JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
 		memset(&limits, 0, sizeof(limits));
@@ -247,9 +292,17 @@ extern "C" void ShimMain() {
 	if (job != NULL) {
 		AssignProcessToJobObject(job, process.hProcess);
 	}
-	SetConsoleCtrlHandler(onConsoleControl, TRUE);
+	if (!gui) {
+		SetConsoleCtrlHandler(onConsoleControl, TRUE);
+	}
 	ResumeThread(process.hThread);
 	CloseHandle(process.hThread);
+
+	// GUI-режим: программа запущена — прослойке ждать нечего.
+	if (gui) {
+		CloseHandle(process.hProcess);
+		ExitProcess(0);
+	}
 
 	// 5. Тот же код выхода.
 	WaitForSingleObject(process.hProcess, INFINITE);

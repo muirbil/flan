@@ -262,10 +262,12 @@ namespace {
 			return "archive size " + std::to_string(entry.archive_size) + " is outside this flan's limits";
 		}
 
-		// Поля этапа 5 — только вместе со своими битами (здесь ни одного бита этот клиент не знает,
-		// так что любое непустое поле — запись не для него).
-		if (entry.gui_bins != 0 || !out.binSpecs.empty() || !out.shortcuts.empty() || !out.persist.empty() ||
-			!out.env.empty() || !out.depends.empty()) {
+		// Поля этапа 5 — только вместе со своими битами: поле непустое тогда и только тогда, когда стоит бит.
+		// Поле возможности, которой этот клиент ещё не знает, без бита — запись не для него.
+		if (((entry.required_caps & CAP_GUI) != 0) != (entry.gui_bins != 0)) {
+			return "gui_bins and its capability bit disagree";
+		}
+		if (!out.binSpecs.empty() || !out.shortcuts.empty() || !out.persist.empty() || !out.env.empty() || !out.depends.empty()) {
 			return "it uses fields this flan does not support";
 		}
 
@@ -283,6 +285,10 @@ namespace {
 		}
 		if (!parseBinList(bins, out.bins)) {
 			return "unsafe bins";
+		}
+		// Бит GUI — у существующей команды (номер — в bins).
+		if ((entry.gui_bins >> out.bins.size()) != 0) {
+			return "gui_bins marks a command that does not exist";
 		}
 		if (!isSafeDescription(out.description)) {
 			return "unsafe description";

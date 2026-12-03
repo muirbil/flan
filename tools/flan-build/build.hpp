@@ -55,9 +55,10 @@ bool downloadToCache(const std::string& url, const fs::path& cacheDir, CachedArc
 bool findInCache(const fs::path& cacheDir, const std::string& sha256, CachedArchive& out);
 
 // Проверяет скачанный файл (DESIGN.md §8): у zip — что extract_dir в архиве есть, а каждый bin —
-// файл внутри него; у exe — заголовок PE и его архитектуру.
+// файл внутри него; у exe — заголовок PE и его архитектуру. guiBins — бит i у команды i, если её
+// файл — GUI-программа (подсистема PE = 2; DESIGN.md §6.2, gui_bins).
 bool verifyPackageContents(const std::string& path, const ArchTarget& target,
-	const std::vector<std::string>& bins, std::string& error);
+	const std::vector<std::string>& bins, uint8_t& guiBins, std::string& error);
 
 // Заголовок PE одиночного .exe: MZ, PE\0\0, исполняемый образ, не DLL, Machine == arch.
 // data — начало файла; size — сколько байт прочитано.
@@ -75,6 +76,7 @@ struct BuildEntry {
 	uint8_t arch = 0;
 	uint8_t kind = 0;
 	uint8_t sha256[32] = {};
+	uint8_t guiBins = 0;								// бит i — команда i — GUI-программа; ставит CAP_GUI
 };
 
 struct SigningKey;

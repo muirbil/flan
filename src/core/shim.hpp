@@ -17,8 +17,10 @@ enum class ShimOwner {
 	Foreign,											// файл есть, но создан не flan (или повреждён)
 };
 
-std::string formatShimFile(const std::string& target, const std::string& package);
+// gui — команда запускает GUI-программу (с этапа 5): строка kind=gui, прослойка — ссылка на GUI-эталон.
+std::string formatShimFile(const std::string& target, const std::string& package, bool gui = false);
 bool parseShimFile(const std::string& text, std::string& target, std::string& package);
+bool parseShimFile(const std::string& text, std::string& target, std::string& package, bool& gui);
 
 // Владелец .bat-прослойки этапов 1–2: вторая строка "rem package=<name>".
 ShimOwner parseBatOwner(const std::string& text, std::string& owner);
@@ -27,6 +29,8 @@ std::string shimExePath(const FlanPaths& paths, const std::string& command);
 std::string shimFilePath(const FlanPaths& paths, const std::string& command);
 std::string batShimPath(const FlanPaths& paths, const std::string& command);
 std::string shimReferencePath(const FlanPaths& paths);
+std::string shimGuiReferencePath(const FlanPaths& paths);			// bin\.shim-gui.exe (с этапа 5)
+std::string shimReferencePath(const FlanPaths& paths, bool gui);
 
 // Кому принадлежит команда: .exe с .shim, .shim без .exe (прерванная запись — тоже наша) и .bat
 // этапов 1–2. bin\<cmd>.exe без .shim, имя самого flan и расхождение владельцев — Foreign.
@@ -34,8 +38,9 @@ ShimOwner readShimOwner(const FlanPaths& paths, const std::string& command, std:
 
 // target — путь программы относительно bin\. Сначала атомарно пишется .shim, потом ссылка:
 // оборвалось между ними — .shim без .exe остаётся нашим, а не чужим. Своя .bat удаляется.
+// gui — ссылка на GUI-эталон; сменился тип команды при обновлении — ссылка перевешивается.
 bool writeShim(const FlanPaths& paths, const std::string& command, const std::string& target,
-	const std::string& package, std::string& error);
+	const std::string& package, bool gui, std::string& error);
 
 // Удаляет прослойку пакета package: .exe (занятый работающей программой — переносит в tmp\), затем .shim
 // и свою .bat. .shim удаляется после .exe: пока .exe на месте, команда остаётся нашей. Команду другого
@@ -52,8 +57,12 @@ std::vector<std::string> shimsOwnedBy(const FlanPaths& paths, const std::string&
 // Эталон прослойки — ресурс работающего flan.exe. false — ресурса нет (например, в тестах).
 bool embeddedShim(const void*& data, size_t& size);
 
-// bin\.shim.exe из ресурса, если его ещё нет. Обновляет эталон только flan setup (§7.4).
-bool ensureShimReference(const FlanPaths& paths, std::string& error);
+// Байты эталона: консольного — ресурс как есть; GUI — тот же файл с подсистемой 2 в заголовке PE.
+bool shimReferenceBytes(bool gui, std::string& bytes);
+
+// Эталон из ресурса, если его ещё нет. Обновляет эталоны flan setup и, если они устарели, начало
+// каждой изменяющей команды (§7.4, §7.9).
+bool ensureShimReference(const FlanPaths& paths, bool gui, std::string& error);
 
 // tmp\ — перенесённые туда занятые прослойки. Вызывается в начале меняющей команды под блокировкой.
 void cleanTemporary(const FlanPaths& paths);

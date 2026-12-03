@@ -211,6 +211,14 @@ void runReceiptTests() {
 		check(!parseShimFile("target=x.exe\npackage=..\\evil\n", target, package), ".shim with an unsafe owner");
 		check(!parseShimFile("target=x.exe\npackage=RipGrep\n", target, package), ".shim with an uppercase owner");
 		check(!parseShimFile("", target, package), "empty .shim");
+
+		// Тип команды (этап 5): kind=gui; без строки или с незнакомым видом — консольная.
+		bool gui = false;
+		check(parseShimFile(formatShimFile("..\\apps\\t\\1\\t.exe", "t", true), target, package, gui) && gui, ".shim kind=gui");
+		check(parseShimFile(formatShimFile("..\\apps\\t\\1\\t.exe", "t"), target, package, gui) && !gui &&
+			formatShimFile("..\\apps\\t\\1\\t.exe", "t").find("kind=") == std::string::npos, ".shim without kind: console, no line written");
+		check(parseShimFile("target=x.exe\npackage=t\nkind=script\n", target, package, gui) && !gui, ".shim with a future kind reads as console");
+		check(parseShimFile("target=x.exe\npackage=t\nkind=GUI\n", target, package, gui) && !gui, ".shim kind is case-sensitive");
 	}
 	{
 		// .bat этапов 1–2 — только чтение (переход).

@@ -200,11 +200,11 @@ namespace {
 		// Запись: эталон уже лежит (в тестах ресурса нет), команда — жёсткая ссылка на него;
 		// своя .bat того же имени удаляется, чужая не трогается.
 		std::string error;
-		check(!writeShim(paths, "fresh", "..\\apps\\pkg\\1\\fresh.exe", "pkg", error) && !error.empty(),
+		check(!writeShim(paths, "fresh", "..\\apps\\pkg\\1\\fresh.exe", "pkg", false, error) && !error.empty(),
 			"writeShim without a reference and without the resource fails", error);
 		writeText(shimReferencePath(paths), "MZ reference");
 		writeText(batShimPath(paths, "legacy"), bat);
-		check(writeShim(paths, "legacy", "..\\apps\\pkg\\2\\legacy.exe", "pkg", error), "writeShim", error);
+		check(writeShim(paths, "legacy", "..\\apps\\pkg\\2\\legacy.exe", "pkg", false, error), "writeShim", error);
 		check(!pathExists(batShimPath(paths, "legacy")) && pathExists(shimExePath(paths, "legacy")), "writeShim replaces own .bat");
 
 		const HANDLE link = CreateFileW(extendedPath(shimExePath(paths, "legacy")).c_str(), FILE_READ_ATTRIBUTES,
@@ -221,6 +221,26 @@ namespace {
 		bool tooLarge = false;
 		readWholeFile(shimFilePath(paths, "legacy"), 4096, bytes, tooLarge);
 		check(std::string(bytes.begin(), bytes.end()) == formatShimFile("..\\apps\\pkg\\2\\legacy.exe", "pkg"), "writeShim: .shim content");
+
+		// GUI-команда (этап 5): ссылка на GUI-эталон, строка kind=gui; сменился тип — ссылка перевешивается.
+		auto sameContentAs = [&](const std::string& a, const std::string& b) {
+			std::vector<uint8_t> x;
+			std::vector<uint8_t> y;
+			bool large = false;
+			return readWholeFile(a, 4096, x, large) && readWholeFile(b, 4096, y, large) && x == y;
+		};
+		writeText(shimGuiReferencePath(paths), "MZ gui reference");
+		check(writeShim(paths, "viewer", "..\\apps\\pkg\\2\\viewer.exe", "pkg", true, error) &&
+			sameContentAs(shimExePath(paths, "viewer"), shimGuiReferencePath(paths)), "writeShim GUI: linked to .shim-gui.exe", error);
+		bytes.clear();
+		readWholeFile(shimFilePath(paths, "viewer"), 4096, bytes, tooLarge);
+		check(std::string(bytes.begin(), bytes.end()) == formatShimFile("..\\apps\\pkg\\2\\viewer.exe", "pkg", true) &&
+			std::string(bytes.begin(), bytes.end()).find("kind=gui\n") != std::string::npos, "writeShim GUI: kind=gui in .shim");
+		check(writeShim(paths, "viewer", "..\\apps\\pkg\\3\\viewer.exe", "pkg", false, error) &&
+			sameContentAs(shimExePath(paths, "viewer"), shimReferencePath(paths)), "writeShim: GUI -> console relinks", error);
+		check(writeShim(paths, "viewer", "..\\apps\\pkg\\4\\viewer.exe", "pkg", true, error) &&
+			sameContentAs(shimExePath(paths, "viewer"), shimGuiReferencePath(paths)), "writeShim: console -> GUI relinks", error);
+		check(removeShim(paths, "viewer", "pkg", error) && !pathExists(shimExePath(paths, "viewer")), "removeShim of a GUI command", error);
 
 		check(removeShim(paths, "legacy", "pkg", error) && !pathExists(shimExePath(paths, "legacy")) &&
 			!pathExists(shimFilePath(paths, "legacy")) && pathExists(shimReferencePath(paths)), "removeShim", error);

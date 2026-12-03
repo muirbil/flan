@@ -579,11 +579,14 @@ ExitCode installPackage(const FlanPaths& paths, const std::string& requestedName
 	}
 
 	// Шаг 7: прослойки, затем — команды прежней версии, которых в новой больше нет.
-	for (const std::string& bin : entry.bins) {
+	for (size_t i = 0; i < entry.bins.size(); i++) {
+		const std::string& bin = entry.bins[i];
 		const std::string command = commandNameFromBin(bin);
 		// Путь — относительно bin\ (§7.4): перенос FLAN_HOME ничего не ломает.
 		const std::string target = "..\\apps\\" + name + "\\" + dir + "\\" + bin;
-		if (!writeShim(paths, command, target, name, error)) {
+		// GUI-программа (бит i в gui_bins, §6.2) — прослойка на GUI-эталоне: не ждёт и не держит консоль.
+		const bool gui = ((entry.guiBins >> i) & 1) != 0;
+		if (!writeShim(paths, command, target, name, gui, error)) {
 			con::err << "Error: " << error << "." << con::endl;
 			return ExitCode::Error;
 		}
