@@ -266,3 +266,95 @@ inline bool parseBinList(const std::string& list, std::vector<std::string>& bins
 
 	return true;
 }
+
+// ----- Ярлыки в меню «Пуск» (DESIGN.md §5.2, §6.2, §7.11; с этапа 5) -----
+
+constexpr size_t MAX_SHORTCUTS = 8;
+constexpr size_t MAX_SHORTCUT_NAME_LENGTH = 64;
+
+// Имя ярлыка становится именем файла <имя>.lnk: печатный ASCII без \ / : * ? " < > | и ';'
+// (';' — разделитель в квитанции), без пробела в начале и в конце, без точки в конце, не имя устройства.
+inline bool isSafeShortcutName(const std::string& name) {
+	if (name.empty() || name.length() > MAX_SHORTCUT_NAME_LENGTH || name.front() == ' ' || name.back() == ' ' ||
+		name.back() == '.') {
+		return false;
+	}
+	for (const char c : name) {
+		if (c < 0x20 || c > 0x7E || std::string("\\/:*?\"<>|;").find(c) != std::string::npos) {
+			return false;
+		}
+	}
+	return !isReservedDeviceName(name);
+}
+
+// Имена команд пакета по его bins.
+inline std::vector<std::string> commandNames(const std::vector<std::string>& bins) {
+	std::vector<std::string> names;
+	for (const std::string& bin : bins) {
+		names.push_back(commandNameFromBin(bin));
+	}
+	return names;
+}
+
+struct ShortcutSpec {
+	std::string name;									// имя ярлыка
+	std::string command;								// команда пакета, в нижнем регистре
+	std::string icon;									// путь относительно корня приложения; пусто — иконка программы
+};
+
+// Иконка ярлыка: канонический относительный путь к .ico или .exe.
+inline bool isShortcutIcon(const std::string& path) {
+	if (!isCanonicalRelativePath(path) || path.size() < 5) {
+		return false;
+	}
+	const std::string extension = toLowerAscii(path.substr(path.size() - 4));
+	return extension == ".ico" || extension == ".exe";
+}
+
+// Поле shortcuts записи индекса: "имя\tкоманда\tиконка\n" на ярлык, иконка может быть пустой.
+// commands — имена команд пакета (в любом регистре); команда ярлыка обязана быть среди них.
+// Имена ярлыков не повторяются без учёта регистра — как файлы в одной папке.
+inline bool parseShortcutList(const std::string& field, const std::vector<std::string>& commands, std::vector<ShortcutSpec>& out) {
+	out.clear();
+	if (!field.empty() && field.back() != '\n') {
+		return false;
+	}
+	for (size_t start = 0; start < field.size();) {
+		// Строка "имя\tкоманда\tиконка": ровно два '\t' до '\n'.
+		const size_t end = field.find('\n', start);
+		const size_t tab1 = field.find('\t', start);
+		const size_t tab2 = tab1 < end ? field.find('\t', tab1 + 1) : std::string::npos;
+		if (tab2 >= end || field.find('\t', tab2 + 1) < end || out.size() == MAX_SHORTCUTS) {
+			out.clear();
+			return false;
+		}
+		out.emplace_back();
+		ShortcutSpec& spec = out.back();
+		spec.name.assign(field, start, tab1 - start);
+		spec.command = toLowerAscii(field.substr(tab1 + 1, tab2 - tab1 - 1));
+		spec.icon.assign(field, tab2 + 1, end - tab2 - 1);
+		start = end + 1;
+
+		bool ok = isSafeShortcutName(spec.name) && (spec.icon.empty() || isShortcutIcon(spec.icon));
+		bool known = false;
+		for (const std::string& command : commands) {
+			known = known || equalsIgnoreAsciiCase(command, spec.command);
+		}
+		for (size_t i = 0; i + 1 < out.size(); i++) {
+			ok = ok && !equalsIgnoreAsciiCase(out[i].name, spec.name);
+		}
+		if (!ok || !known) {
+			out.clear();
+			return false;
+		}
+	}
+	return true;
+}
+
+inline std::string formatShortcutList(const std::vector<ShortcutSpec>& specs) {
+	std::string field;
+	for (const ShortcutSpec& spec : specs) {
+		field += spec.name + "\t" + spec.command + "\t" + spec.icon + "\n";
+	}
+	return field;
+}

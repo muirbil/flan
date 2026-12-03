@@ -16,6 +16,7 @@
 #include "core/receipt.hpp"
 #include "core/setup.hpp"
 #include "core/shim.hpp"
+#include "core/shortcuts.hpp"
 #include "core/sync.hpp"
 #include "core/upgrade.hpp"
 #include "flan/version.h"
@@ -269,7 +270,11 @@ int wmain(int argc, wchar_t* argv[]) {
 		return exitWith(upgradePackages(paths, std::vector<std::string>(args.begin() + 2, args.end())));
 	}
 	if (command == "setup") {
-		return exitWith(runSetup(paths, setupRemove));
+		const ExitCode code = runSetup(paths, setupRemove);
+		if (!setupRemove) {
+			refreshShortcuts(paths);					// ярлыки — после прослоек (§7.11)
+		}
+		return exitWith(code);
 	}
 	if (command == "list") {
 		return exitWith(listAvailable(paths));

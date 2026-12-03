@@ -506,7 +506,7 @@ namespace {
 			CachedArchive archive;
 			uint8_t guiBins = 0;
 			if (!downloadToCache(target.url, cacheDir, archive, error) ||
-				!verifyPackageContents(archive.path, target, manifest.bins, guiBins, error)) {
+				!verifyPackageContents(archive.path, target, manifest.bins, manifest.shortcutIcons, guiBins, error)) {
 				std::cerr << "Error: " << label << error << std::endl;
 				failed = true;
 				continue;
@@ -636,7 +636,7 @@ namespace {
 				}
 
 				uint8_t guiBins = 0;
-				if (!verifyPackageContents(archive.path, target, manifest.bins, guiBins, error)) {
+				if (!verifyPackageContents(archive.path, target, manifest.bins, manifest.shortcutIcons, guiBins, error)) {
 					std::cerr << "Error: " << label << error << std::endl;
 					failed = true;
 					continue;
@@ -660,6 +660,7 @@ namespace {
 				entry.kind = target.kind;
 				fromHex(target.sha256, entry.sha256, sizeof(entry.sha256));
 				entry.guiBins = guiBins;
+				entry.shortcuts = manifest.shortcutList;
 				entries.push_back(entry);
 			}
 		}

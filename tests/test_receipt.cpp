@@ -83,6 +83,17 @@ void runReceiptTests() {
 		check(!parseReceipt(formatReceipt(r), parsed, error), "dir with a space rejected");
 	}
 	{
+		// Ярлыки (с этапа 5): имена через ';'; без ярлыков строки нет вовсе.
+		Receipt r = sampleReceipt();
+		check(formatReceipt(r).find("shortcuts=") == std::string::npos, "no shortcuts line without shortcuts");
+		r.shortcuts = { "Throne", "Throne (debug)" };
+		Receipt parsed;
+		std::string error;
+		check(parseReceipt(formatReceipt(r), parsed, error) && parsed.shortcuts == r.shortcuts, "shortcuts round trip", error);
+		expectCorrupt("shortcut name with ':'", formatReceipt(sampleReceipt()) + "shortcuts=a:b\n");
+		expectCorrupt("empty shortcut name", formatReceipt(sampleReceipt()) + "shortcuts=a;;b\n");
+	}
+	{
 		std::string crlf;
 		for (const char c : formatReceipt(sampleReceipt())) {
 			if (c == '\n') crlf += '\r';

@@ -25,12 +25,18 @@ std::string formatReceipt(const Receipt& receipt) {
 
 	const char* arch = archName(receipt.arch);
 
+	std::string shortcuts;
+	for (const std::string& name : receipt.shortcuts) {
+		shortcuts += (shortcuts.empty() ? "" : ";") + name;
+	}
+
 	return "name=" + receipt.name + "\n" +
 		"version=" + receipt.version + "\n" +
 		"dir=" + receipt.dir + "\n" +
 		"arch=" + (arch ? arch : "") + "\n" +
 		"sha256=" + receipt.sha256 + "\n" +
 		"bins=" + bins + "\n" +
+		(shortcuts.empty() ? "" : "shortcuts=" + shortcuts + "\n") +
 		"installed_at=" + receipt.installedAt + "\n";
 }
 
@@ -113,6 +119,27 @@ bool parseReceipt(const std::string& text, Receipt& out, std::string& error) {
 	if (out.installedAt.size() > MAX_TIMESTAMP_LENGTH || !isSafeDescription(out.installedAt)) {
 		error = "malformed installed_at";
 		return false;
+	}
+
+	// Ярлыки (с этапа 5): имена через ';' — по ним uninstall удаляет только свои ярлыки.
+	const auto shortcuts = fields.find("shortcuts");
+	if (shortcuts != fields.end()) {
+		size_t from = 0;
+		const std::string& list = shortcuts->second;
+		while (from <= list.size()) {
+			size_t to = list.find(';', from);
+			if (to == std::string::npos) {
+				to = list.size();
+			}
+			const std::string name = list.substr(from, to - from);
+			if (!isSafeShortcutName(name) || out.shortcuts.size() == MAX_SHORTCUTS) {
+				error = "unsafe shortcuts";
+				out.shortcuts.clear();
+				return false;
+			}
+			out.shortcuts.push_back(name);
+			from = to + 1;
+		}
 	}
 
 	return true;

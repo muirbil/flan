@@ -127,7 +127,7 @@ namespace {
 }
 
 bool verifyPackageContents(const std::string& archivePath, const ArchTarget& target,
-	const std::vector<std::string>& bins, uint8_t& guiBins, std::string& error) {
+	const std::vector<std::string>& bins, const std::vector<std::string>& files, uint8_t& guiBins, std::string& error) {
 
 	guiBins = 0;
 	if (target.kind == KIND_EXE) {
@@ -166,6 +166,14 @@ bool verifyPackageContents(const std::string& archivePath, const ArchTarget& tar
 		}
 		if (isGuiHead(head)) {
 			guiBins = (uint8_t)(guiBins | (1u << i));
+		}
+	}
+
+	// Прочие файлы, на которые ссылается манифест (иконки ярлыков), — тоже файлы архива.
+	for (const std::string& file : files) {
+		if (findZipFile(archive.entries(), prefix + file) == nullptr) {
+			error = "'" + file + "' is not a file in the archive (looked for '" + prefix + file + "')";
+			return false;
 		}
 	}
 

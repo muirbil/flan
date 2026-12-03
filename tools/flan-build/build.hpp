@@ -27,6 +27,8 @@ struct Manifest {
 	std::string description;
 	std::vector<std::string> bins;						// канонические пути
 	std::string binList;								// те же пути через ';', как в индексе
+	std::string shortcutList;							// поле shortcuts индекса (DESIGN.md §6.2); пусто — ярлыков нет
+	std::vector<std::string> shortcutIcons;				// иконки ярлыков: обязаны быть в архиве
 	std::vector<ArchTarget> targets;
 	ordered_json document;								// исходный документ: hash вписывает в него хэши
 
@@ -58,7 +60,7 @@ bool findInCache(const fs::path& cacheDir, const std::string& sha256, CachedArch
 // файл внутри него; у exe — заголовок PE и его архитектуру. guiBins — бит i у команды i, если её
 // файл — GUI-программа (подсистема PE = 2; DESIGN.md §6.2, gui_bins).
 bool verifyPackageContents(const std::string& path, const ArchTarget& target,
-	const std::vector<std::string>& bins, uint8_t& guiBins, std::string& error);
+	const std::vector<std::string>& bins, const std::vector<std::string>& files, uint8_t& guiBins, std::string& error);
 
 // Заголовок PE одиночного .exe: MZ, PE\0\0, исполняемый образ, не DLL, Machine == arch.
 // data — начало файла; size — сколько байт прочитано.
@@ -77,6 +79,7 @@ struct BuildEntry {
 	uint8_t kind = 0;
 	uint8_t sha256[32] = {};
 	uint8_t guiBins = 0;								// бит i — команда i — GUI-программа; ставит CAP_GUI
+	std::string shortcuts;								// поле shortcuts; непустое — CAP_SHORTCUT
 };
 
 struct SigningKey;

@@ -86,7 +86,8 @@ bool buildIndexFile(std::vector<BuildEntry> entries, uint64_t generatedAt, const
 
 		// Возможности записи (DESIGN.md §6.2) выставляет генератор, а не автор манифеста.
 		entry.gui_bins = source.guiBins;
-		entry.required_caps = source.guiBins != 0 ? CAP_GUI : 0;
+		entry.shortcuts = intern(source.shortcuts);
+		entry.required_caps = (source.guiBins != 0 ? CAP_GUI : 0) | (source.shortcuts.empty() ? 0 : CAP_SHORTCUT);
 
 		std::memcpy(table.data() + i * sizeof(IndexEntry), &entry, sizeof(IndexEntry));
 	}

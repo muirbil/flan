@@ -5,6 +5,7 @@
 #include "core/install.hpp"
 #include "core/receipt.hpp"
 #include "core/shim.hpp"
+#include "core/shortcuts.hpp"
 #include "core/sync.hpp"
 #include "flan/fs.hpp"
 #include "flan/hex.hpp"
@@ -402,6 +403,9 @@ ExitCode uninstallPackage(const FlanPaths& paths, const std::string& requestedNa
 		}
 	}
 
+	// Ярлыки в меню «Пуск» (§7.11): из квитанции и все, что ведут в apps\<name>\.
+	removeShortcuts(paths, name, state == ReceiptState::Valid ? receipt.shortcuts : std::vector<std::string>());
+
 	// 2. Квитанция: с этого момента пакет считается удалённым.
 	const std::string receiptFile = receiptPath(paths, name);
 	if (exists(receiptFile) && !deleteFile(receiptFile)) {
@@ -610,6 +614,13 @@ ExitCode installPackage(const FlanPaths& paths, const std::string& requestedName
 		}
 	}
 
+	// Шаг 7 (с этапа 5): ярлыки в меню «Пуск» (§7.11). Не вышло — предупреждение, установка продолжается.
+	std::vector<ShortcutSpec> shortcuts;
+	parseShortcutList(entry.shortcuts, commandNames(entry.bins), shortcuts);		// уже проверено при чтении индекса
+	std::vector<std::string> createdShortcuts;
+	applyShortcuts(paths, name, shortcuts, versionDir, entry.bins, entry.description,
+		upgrading ? old.shortcuts : std::vector<std::string>(), createdShortcuts);
+
 	// Шаг 8: квитанция — точка фиксации.
 	Receipt receipt;
 	receipt.name = name;
@@ -619,6 +630,7 @@ ExitCode installPackage(const FlanPaths& paths, const std::string& requestedName
 	receipt.sha256 = sha256;
 	receipt.bins = entry.bins;
 	receipt.installedAt = currentUtcTimestamp();
+	receipt.shortcuts = createdShortcuts;
 
 	if (!writeReceipt(paths, receipt)) {
 		con::err << "Error: cannot write " << receiptPath(paths, name) << "." << con::endl;

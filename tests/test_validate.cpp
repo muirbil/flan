@@ -39,6 +39,17 @@ void runValidateTests() {
 	check(!isSafeName(std::string(MAX_NAME_LENGTH + 1, 'a')), "isSafeName(65 chars) denied");
 	check(!isSafeName(std::string("a\0b", 3)), "isSafeName(embedded NUL) denied");
 
+	// Имя ярлыка (этап 5): печатный ASCII, имя файла <имя>.lnk.
+	beginSuite("isSafeShortcutName");
+	nameTable("isSafeShortcutName", isSafeShortcutName, {
+		{ "Throne", true }, { "Ghidra 12", true }, { "Tool (x64)", true }, { "a-b_c.d e", true },
+		{ "", false }, { " lead", false }, { "trail ", false }, { "dot.", false }, { "a\\b", false }, { "a/b", false },
+		{ "a:b", false }, { "a*b", false }, { "a?b", false }, { "a\"b", false }, { "a<b", false }, { "a|b", false },
+		{ "a;b", false }, { "con", false }, { "Ghidra\t", false }, { "\xD0\xA2", false },
+	});
+	check(isSafeShortcutName(std::string(MAX_SHORTCUT_NAME_LENGTH, 'a')) && !isSafeShortcutName(std::string(MAX_SHORTCUT_NAME_LENGTH + 1, 'a')),
+		"shortcut name length limit");
+
 	// Версия (с 0.5.0): как isSafeName, но с '+'.
 	beginSuite("isSafeVersion");
 	nameTable("isSafeVersion", isSafeVersion, {

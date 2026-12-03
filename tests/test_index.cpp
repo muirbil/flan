@@ -64,6 +64,8 @@ namespace {
 		std::string name, version, url, extractDir, bins, description;
 		uint32_t archiveSize;
 		uint8_t arch, kind;
+		std::string shortcuts = std::string();			// поле этапа 5
+		uint32_t caps = 0;
 	};
 
 	std::vector<uint8_t> rawIndex(const std::vector<Pkg>& pkgs, uint16_t entrySize = sizeof(IndexEntry)) {
@@ -86,6 +88,8 @@ namespace {
 			e.archive_size = pkgs[i].archiveSize;
 			e.arch = pkgs[i].arch;
 			e.kind = pkgs[i].kind;
+			e.shortcuts = add(pkgs[i].shortcuts);
+			e.required_caps = pkgs[i].caps;
 			for (int b = 0; b < 32; b++) e.sha256[b] = (uint8_t)(i * 32 + b);
 			// Запись короче известной (88 байт — индекс этапов 1–4): поля этапа 5 не пишутся.
 			std::memcpy(table.data() + i * entrySize, &e, entrySize < sizeof(e) ? entrySize : sizeof(e));
@@ -487,7 +491,35 @@ void runIndexTests() {
 			"CAP_GUI with gui_bins accepted", err);
 	}
 	mutateSkipped("depends without CAP_DEPENDS", 2, [](IndexEntry& e) { e.depends = e.name; }, "fields this flan does not support", "ripgrep", ARCH_X64);
-	mutateSkipped("shortcuts without CAP_SHORTCUT", 2, [](IndexEntry& e) { e.shortcuts = e.name; }, "fields this flan does not support", "ripgrep", ARCH_X64);
+	mutateSkipped("shortcuts without CAP_SHORTCUT", 2, [](IndexEntry& e) { e.shortcuts = e.name; }, "disagree", "ripgrep", ARCH_X64);
+	{
+		// Ярлыки (шаг 3 этапа 5): поле проверяется по командам пакета.
+		auto shortcutPkg = [](const std::string& field, uint32_t caps) {
+			auto p = goodPkgs();
+			p[3].shortcuts = field;
+			p[3].caps = caps;
+			return rawIndex(p);
+		};
+		IndexView v;
+		std::string err;
+		IndexRecord r;
+		check(v.open(shortcutPkg("Tool A\ta\tbin\\a.exe\nTool B\tB\t\n", CAP_SHORTCUT), err, testTrust()) && v.validateAll(err) &&
+			v.find("tools", ARCH_X64, r, err) == FindResult::Found && r.shortcuts == "Tool A\ta\tbin\\a.exe\nTool B\tB\t\n",
+			"shortcuts accepted (command case-insensitive, icon optional)", err);
+		auto skippedTools = [&](const char* label, const std::string& field, uint32_t caps, const char* reason) {
+			expectSkipped(label, shortcutPkg(field, caps), reason, "tools", ARCH_X64, false);
+		};
+		skippedTools("shortcut of an unknown command", "X\tc\t\n", CAP_SHORTCUT, "unsafe shortcuts");
+		skippedTools("shortcut name with ':'", "A:B\ta\t\n", CAP_SHORTCUT, "unsafe shortcuts");
+		skippedTools("shortcut name with ';'", "A;B\ta\t\n", CAP_SHORTCUT, "unsafe shortcuts");
+		skippedTools("duplicate shortcut names", "Tool\ta\t\ntool\tb\t\n", CAP_SHORTCUT, "unsafe shortcuts");
+		skippedTools("shortcut icon traversal", "Tool\ta\t..\\x.ico\n", CAP_SHORTCUT, "unsafe shortcuts");
+		skippedTools("shortcut icon .png", "Tool\ta\tbin\\a.png\n", CAP_SHORTCUT, "unsafe shortcuts");
+		skippedTools("shortcut line without a newline", "Tool\ta\t", CAP_SHORTCUT, "unsafe shortcuts");
+		skippedTools("shortcut line with two fields", "Tool\ta\n", CAP_SHORTCUT, "unsafe shortcuts");
+		skippedTools("CAP_SHORTCUT without shortcuts", "", CAP_SHORTCUT, "disagree");
+		skippedTools("9 shortcuts", "1\ta\t\n2\ta\t\n3\ta\t\n4\ta\t\n5\ta\t\n6\ta\t\n7\ta\t\n8\ta\t\n9\ta\t\n", CAP_SHORTCUT, "unsafe shortcuts");
+	}
 	{
 		// Пропущенная x64-сборка не мешает найти x86-сборку того же пакета (выбор архитектуры — в install).
 		auto file = rawIndex(goodPkgs());
@@ -746,6 +778,11 @@ void runIndexTests() {
 		check(buildIndexFile(entries, 1795000000, testKey(), file, err) && v.open(file, err, testTrust()) && v.validateAll(err) &&
 			v.find("viewer", ARCH_X64, r, err) == FindResult::Found && r.guiBins == 1 && r.requiredCaps == CAP_GUI,
 			"writer: gui_bins with CAP_GUI", err);
+
+		entries[0].shortcuts = "Viewer\ttool\t\n";
+		check(buildIndexFile(entries, 1795000001, testKey(), file, err) && v.open(file, err, testTrust()) && v.validateAll(err) &&
+			v.find("viewer", ARCH_X64, r, err) == FindResult::Found && r.requiredCaps == (CAP_GUI | CAP_SHORTCUT) &&
+			r.shortcuts == "Viewer\ttool\t\n", "writer: shortcuts with CAP_SHORTCUT", err);
 	}
 	{
 		std::vector<uint8_t> file;

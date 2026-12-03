@@ -36,6 +36,9 @@
     <ClCompile Include="src\core\shim.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\core\shortcuts.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="src\crypto\sha256.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

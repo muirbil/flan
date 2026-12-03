@@ -267,7 +267,10 @@ namespace {
 		if (((entry.required_caps & CAP_GUI) != 0) != (entry.gui_bins != 0)) {
 			return "gui_bins and its capability bit disagree";
 		}
-		if (!out.binSpecs.empty() || !out.shortcuts.empty() || !out.persist.empty() || !out.env.empty() || !out.depends.empty()) {
+		if (((entry.required_caps & CAP_SHORTCUT) != 0) != !out.shortcuts.empty()) {
+			return "shortcuts and its capability bit disagree";
+		}
+		if (!out.binSpecs.empty() || !out.persist.empty() || !out.env.empty() || !out.depends.empty()) {
 			return "it uses fields this flan does not support";
 		}
 
@@ -289,6 +292,11 @@ namespace {
 		// Бит GUI — у существующей команды (номер — в bins).
 		if ((entry.gui_bins >> out.bins.size()) != 0) {
 			return "gui_bins marks a command that does not exist";
+		}
+		// Ярлыки — на команды этого пакета (§7.11).
+		std::vector<ShortcutSpec> shortcuts;
+		if (!out.shortcuts.empty() && !parseShortcutList(out.shortcuts, commandNames(out.bins), shortcuts)) {
+			return "unsafe shortcuts";
 		}
 		if (!isSafeDescription(out.description)) {
 			return "unsafe description";

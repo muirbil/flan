@@ -11,7 +11,8 @@
 
 namespace {
 
-	const std::set<std::string> TOP_LEVEL_KEYS = { "name", "version", "description", "homepage", "license", "bin", "arch" };
+	const std::set<std::string> TOP_LEVEL_KEYS = { "name", "version", "description", "homepage", "license", "bin", "shortcuts", "arch" };
+	const std::set<std::string> SHORTCUT_KEYS = { "name", "command", "icon" };
 	const std::set<std::string> ARCH_KEYS = { "url", "extract_dir", "sha256", "kind" };
 
 	// {version} — единственная подстановка (DESIGN.md §5.2).
@@ -176,6 +177,67 @@ bool loadManifest(const fs::path& file, bool requireHash, Manifest& out, std::ve
 		}
 	}
 
+	// shortcuts (этап 5, DESIGN.md §5.2, §7.11): ярлыки на команды этого пакета.
+	const auto shortcutsIt = doc.find("shortcuts");
+	if (shortcutsIt != doc.end()) {
+		if (!shortcutsIt->is_array() || shortcutsIt->empty() || shortcutsIt->size() > MAX_SHORTCUTS) {
+			errors.push_back(where + "'shortcuts' must be an array of 1 to " + std::to_string(MAX_SHORTCUTS) + " objects");
+		}
+		else {
+			const size_t shortcutErrorsBefore = errors.size();
+			std::vector<ShortcutSpec> specs;
+			for (size_t i = 0; i < shortcutsIt->size(); i++) {
+				const std::string label = where + "shortcuts[" + std::to_string(i) + "]: ";
+				const ordered_json& item = (*shortcutsIt)[i];
+				if (!item.is_object()) {
+					errors.push_back(label + "must be an object");
+					continue;
+				}
+				for (auto field = item.begin(); field != item.end(); ++field) {
+					if (SHORTCUT_KEYS.count(field.key()) == 0) {
+						errors.push_back(label + "unknown field '" + field.key() + "'");
+					}
+				}
+				ShortcutSpec spec;
+				if (readRequiredString(item, "name", spec.name, label, errors) && !isSafeShortcutName(spec.name)) {
+					errors.push_back(label + "'name' must be printable ASCII up to " + std::to_string(MAX_SHORTCUT_NAME_LENGTH) +
+						" bytes without \\ / : * ? \" < > | ;");
+				}
+				if (readRequiredString(item, "command", spec.command, label, errors)) {
+					spec.command = toLowerAscii(spec.command);
+					bool known = false;
+					for (const std::string& bin : out.bins) {
+						known = known || toLowerAscii(commandNameFromBin(bin)) == spec.command;
+					}
+					if (!known) {
+						errors.push_back(label + "'command' must be one of this package's commands");
+					}
+				}
+				std::string icon;
+				if (readOptionalString(item, "icon", icon, present, label, errors) && present) {
+					if (!normalizeRelativePath(icon, spec.icon) || !isShortcutIcon(spec.icon)) {
+						errors.push_back(label + "'icon' must be a safe relative path to an .ico or .exe file");
+					}
+					else {
+						out.shortcutIcons.push_back(spec.icon);
+					}
+				}
+				specs.push_back(spec);
+			}
+
+			// Окончательное слово — у той же функции, которой поле проверяет клиент.
+			std::vector<std::string> commands;
+			for (const std::string& bin : out.bins) {
+				commands.push_back(commandNameFromBin(bin));
+			}
+			std::vector<ShortcutSpec> parsed;
+			out.shortcutList = formatShortcutList(specs);
+			if (errors.size() == shortcutErrorsBefore && !parseShortcutList(out.shortcutList, commands, parsed)) {
+				errors.push_back(where + "'shortcuts' are rejected by the client validator (duplicate names?)");
+			}
+		}
+	}
+
 	// arch: хотя бы одна сборка, у каждой url, sha256 и необязательные extract_dir, kind.
 	const auto archIt = doc.find("arch");
 	if (archIt == doc.end()) {
@@ -246,6 +308,12 @@ bool loadManifest(const fs::path& file, bool requireHash, Manifest& out, std::ve
 			if (target.kind == KIND_EXE &&
 				(out.bins.size() != 1 || out.bins[0].find('\\') != std::string::npos)) {
 				errors.push_back(label + "kind \"exe\" needs exactly one 'bin' that is a plain file name");
+			}
+			// У одиночного .exe других файлов нет: иконка ярлыка — только он сам.
+			for (const std::string& icon : out.shortcutIcons) {
+				if (target.kind == KIND_EXE && (out.bins.empty() || !equalsIgnoreAsciiCase(icon, out.bins[0]))) {
+					errors.push_back(label + "kind \"exe\" has no files besides its bin; a shortcut icon can only be the bin itself");
+				}
 			}
 
 			// Пока hash не отработал, на месте хэша может быть что угодно, например заглушка.
