@@ -4,7 +4,7 @@ flan is a lightweight package manager for Windows, written in C++. It is a singl
 
 ## Installation
 
-1. Download `flan-x64.exe` (64-bit Windows) or `flan-x86.exe` (32-bit Windows) from the [v0.4.1 release](https://github.com/muirbil/flan/releases/tag/v0.4.1).
+1. Download `flan-x64.exe` (64-bit Windows) or `flan-x86.exe` (32-bit Windows) from the [latest release](https://github.com/muirbil/flan/releases/latest).
 2. Run it once with `setup` from a console:
 
    ```
@@ -29,8 +29,8 @@ flan keeps everything in `%USERPROFILE%\.flan`. To use another folder, set the `
 | `list` | Lists the packages available in the index. | `flan list` |
 | `install <package>...` | Installs packages, or updates those for which the index has a different build. | `flan install ripgrep fd` |
 | `upgrade [package...]` | Updates the named packages. Without arguments: every installed package whose build changed, then flan itself. | `flan upgrade` |
-| `uninstall <package>...` | Removes packages and their commands. | `flan uninstall ripgrep fd` |
-| `installed` | Lists the installed packages. | `flan installed` |
+| `uninstall <package>... [--purge]` | Removes packages, their commands and Start menu shortcuts. Settings kept between versions stay; `--purge` removes them too. | `flan uninstall --purge throne` |
+| `installed` | Lists the installed packages; those installed only as a dependency are marked `(dependency)`. | `flan installed` |
 | `setup [--remove]` | Puts `flan.exe` into `bin\` and `bin\` into your user `PATH`; `--remove` takes it out of `PATH`. | `flan setup --remove` |
 | `--version` | Prints the version and architecture. | `flan --version` |
 | `--help` | Prints the list of commands. | `flan --help` |
@@ -54,13 +54,30 @@ Exit codes:
 | 6 | another flan is running |
 | 7 | the package needs a newer version of flan (`flan upgrade flan`) |
 
+**Code 7.** The index may contain packages that use features your flan does not have yet. Your flan still accepts the index and skips only those builds: `flan sync` says how many it skipped, and `flan list` marks the packages as needing a newer flan. `flan upgrade flan` fixes it, and works even then: the `flan` package itself never needs new features.
+
+## What packages can do
+
+- **Console programs.** A command in `bin\` that runs the program in the same console and returns its exit code.
+- **Windows programs.** A command for a program with its own window returns at once and opens no console.
+- **Start menu shortcuts** go to a separate folder, `Programs\flan\` in your Start menu (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\flan`). `upgrade` points them at the new version; `uninstall` removes them.
+- **Settings kept between versions.** Portable programs often keep their settings next to the `.exe`. A package can list such folders or files. flan keeps them in `persist\<package>\` and links them into every new version. `uninstall` keeps them and prints where they are, so a reinstall picks them up; `uninstall --purge` deletes them.
+- **Dependencies.** A package can depend on other packages by name, for example Ghidra on a JDK. Missing dependencies are installed first and marked `(dependency)` in `flan installed`. A package other installed packages depend on cannot be uninstalled until they are gone. Upgrading a dependency updates the commands of the packages that use it.
+- **Commands with arguments and environment.** A command can add fixed arguments or set environment variables, such as `JAVA_HOME`, for the program it starts. Nothing is added to your environment.
+- **`.bat` and `.cmd` commands** run through `cmd` only when you run the command. The shim re-quotes your arguments so that `cmd` passes `&`, `|`, `%` and quotes to the script unchanged.
+- **Files left out.** A package can leave files of its archive unpacked, such as a program's own updater, so that it does not update the program behind flan's back.
+
 ## How it works
 
 - **Index.** All package metadata is one file, `index.flan`, built by `flan-build` from the manifests in [flan-packages](https://github.com/muirbil/flan-packages). It is compressed and signed. `flan sync` downloads it with a conditional request, so an unchanged index costs no download.
 - **Installation.** flan picks the build for the system architecture: x64 on 64-bit Windows, falling back to x86. It downloads the archive (a zip or a single `.exe`) once into `cache\`, checking its size and SHA-256 against the index while downloading; an interrupted download resumes. It unpacks the archive with its own zip reader, with no external tools.
 - **Versioned folders.** Each version goes into its own folder, `apps\<package>\<version>\`, so a package can be updated while its program is running. The old folder is removed afterwards, or on a later run if it is still in use.
-- **Shims.** Each command of a package is a small `bin\<command>.exe` that starts the real program with the same arguments and returns its exit code. Only `bin\` is in `PATH`. A command that belongs to another package, or to a file flan did not create, is never overwritten.
-- **Outside `.flan`,** flan writes only your user `PATH` (`HKCU\Environment\Path`), and only through `flan setup` and `flan setup --remove`.
+- **Shims.** Each command of a package is a small `bin\<command>.exe`. It starts the real program with the same arguments; for a console program it waits and returns its exit code. Only `bin\` is in `PATH`. A command that belongs to another package, or to a file flan did not create, is never overwritten.
+- **Outside `.flan`,** flan writes only two things:
+  - your user `PATH` (`HKCU\Environment\Path`), and only through `flan setup` and `flan setup --remove`;
+  - shortcuts in its own Start menu folder, `%APPDATA%\Microsoft\Windows\Start Menu\Programs\flan`. Shortcuts there that flan did not create are never overwritten.
+
+  The programs themselves may keep their data elsewhere, such as Ghidra in `%APPDATA%\ghidra`. flan does not touch that data, and `uninstall --purge` does not remove it.
 
 See [DESIGN.md](DESIGN.md) for details.
 
@@ -72,7 +89,7 @@ What flan checks:
 - **Rollback.** An index older than the last accepted one is refused. So is an index signed with a key older than the last accepted key.
 - **SHA-256.** Every downloaded archive and `.exe` must match the SHA-256 in the signed index.
 - **Archives.** Paths that leave the target folder, absolute paths, alternate data streams, device names and symbolic links are refused before anything is written. The total unpacked size and the compression ratio are limited.
-- **No code runs during installation:** no scripts, no installers.
+- **No code runs during installation:** no scripts, no installers. A package's `.bat` or `.cmd` runs only when you run its command.
 - **Self-update.** The new `flan.exe` must match the SHA-256 in the signed index and report the version the index names before it replaces the old one.
 
 flan does not need administrator rights and warns when it is run as administrator.
