@@ -5,6 +5,6 @@
 // Заголовок на чистом C-препроцессоре: его читает и компилятор ресурсов.
 
 #define FLAN_VERSION_MAJOR 0
-#define FLAN_VERSION_MINOR 5
+#define FLAN_VERSION_MINOR 6
 #define FLAN_VERSION_PATCH 0
-#define FLAN_VERSION_STRING "0.5.0"
+#define FLAN_VERSION_STRING "0.6.0"
