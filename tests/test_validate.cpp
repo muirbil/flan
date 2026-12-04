@@ -75,6 +75,32 @@ void runValidateTests() {
 		check(!parsePersistList(seventeen, bins, out), "17 paths");
 	}
 
+	// exclude (этап 5): как persist, плюс иконки ярлыков и пересечение с persist в обе стороны.
+	beginSuite("parseExcludeList");
+	{
+		const std::vector<std::string> bins = { "Throne.exe", "bin\\helper.exe" };
+		const std::vector<std::string> icons = { "res\\app.ico" };
+		const std::vector<std::string> persist = { "config", "data\\cache" };
+		std::vector<std::string> out;
+		check(parseExcludeList("updater.exe\nbin\\uninstall.exe\nres\\other.ico\ndata\\logs\n", bins, icons, persist, out) && out.size() == 4,
+			"valid list", std::to_string(out.size()));
+		check(parseExcludeList("", bins, icons, persist, out) && out.empty(), "empty field");
+		check(!parseExcludeList("THRONE.EXE\n", bins, icons, persist, out), "a command's file (case-insensitive)");
+		check(!parseExcludeList("bin\n", bins, icons, persist, out), "a folder holding a command");
+		check(!parseExcludeList("res\n", bins, icons, persist, out) && !parseExcludeList("res\\app.ico\n", bins, icons, persist, out),
+			"a shortcut icon or its folder");
+		check(!parseExcludeList("config\n", bins, icons, persist, out), "a persist path");
+		check(!parseExcludeList("config\\defaults.ini\n", bins, icons, persist, out), "inside a persist path");
+		check(!parseExcludeList("data\n", bins, icons, persist, out), "a folder holding a persist path");
+		check(parseExcludeList("config2\nbin2\n", bins, icons, persist, out), "a common prefix is not nesting");
+		check(!parseExcludeList("docs\nDOCS\\a.txt\n", bins, icons, persist, out), "nested, case-insensitive");
+		check(!parseExcludeList("updater.exe", bins, icons, persist, out), "without a newline");
+		std::string seventeen;
+		for (int i = 0; i < 17; i++) seventeen += "p" + std::to_string(i) + "\n";
+		check(!parseExcludeList(seventeen, bins, icons, persist, out), "17 paths");
+		check(pathCovers("a\\b", "A\\B\\c") && pathCovers("a", "a") && !pathCovers("a", "ab") && !pathCovers("a\\b", "a"), "pathCovers");
+	}
+
 	// Подстановки, команды и env (этап 5).
 	beginSuite("templates");
 	{
@@ -216,7 +242,10 @@ void runValidateTests() {
 		{ "rg.exe", true, "rg.exe" },
 		{ "ripgrep-13.0.0-x86_64-pc-windows-msvc/rg.exe", true, "ripgrep-13.0.0-x86_64-pc-windows-msvc\\rg.exe" },
 		{ "bin\\tool.exe", true, "bin\\tool.exe" },
+		{ "jdk-25.0.5.1+2/bin/java.exe", true, "jdk-25.0.5.1+2\\bin\\java.exe" },			// '+' — с этапа 5
 		{ "../evil.exe", false, "" },
+		{ "a/+b/../c.exe", false, "" },
+		{ "a b/c.exe", false, "" },
 		{ "a/../../evil.exe", false, "" },
 		{ "..\\..\\Startup\\evil.exe", false, "" },
 		{ "C:\\Windows\\evil.exe", false, "" },

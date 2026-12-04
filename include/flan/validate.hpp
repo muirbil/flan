@@ -80,8 +80,9 @@ inline bool isSafeVersion(const std::string& version) {
 }
 
 // Исполняемый файл часто лежит во вложенной папке архива (ripgrep-13.0.0-.../rg.exe).
-// Каждый сегмент проходит ту же проверку, что и имя, поэтому "..", буквы дисков и
-// абсолютные пути невозможны по построению. На выходе разделители приведены к '\'.
+// Каждый сегмент проходит ту же проверку, что и версия (с этапа 5 — с '+': "jdk-25.0.5.1+2"),
+// поэтому "..", буквы дисков и абсолютные пути невозможны по построению. На выходе
+// разделители приведены к '\'.
 inline bool normalizeRelativePath(const std::string& path, std::string& normalized) {
 	normalized.clear();
 
@@ -99,7 +100,7 @@ inline bool normalizeRelativePath(const std::string& path, std::string& normaliz
 		}
 
 		const std::string segment = path.substr(start, end - start);
-		if (!isSafeName(segment) || ++segments > MAX_PATH_SEGMENTS) {
+		if (!isSafeVersion(segment) || ++segments > MAX_PATH_SEGMENTS) {
 			normalized.clear();
 			return false;
 		}
@@ -365,38 +366,70 @@ inline std::string formatShortcutList(const std::vector<ShortcutSpec>& specs) {
 	return field;
 }
 
-// ----- persist (DESIGN.md §5.2, §6.2, §7.12; с этапа 5) -----
+// ----- persist и exclude (DESIGN.md §5.2, §6.2, §7.3, §7.12; с этапа 5) -----
 
 constexpr size_t MAX_PERSIST = 16;
+constexpr size_t MAX_EXCLUDE = 16;
 
-// Поле persist записи индекса: "путь\n" на строку, пути относительно корня приложения. Пути не повторяются
-// и не вложены друг в друга (junction внутри junction), и ни один не совпадает с файлом команды и не содержит
-// его: программа обновлялась бы вместе с настройками.
-inline bool parsePersistList(const std::string& field, const std::vector<std::string>& bins, std::vector<std::string>& out) {
+// Путь path совпадает с folder или лежит внутри него (канонические пути, регистр не важен, как в NTFS).
+inline bool pathCovers(const std::string& folder, const std::string& path) {
+	return path.size() >= folder.size() && (path.size() == folder.size() || path[folder.size()] == '\\') &&
+		equalsIgnoreAsciiCase(path.substr(0, folder.size()), folder);
+}
+
+// Список "путь\n" из канонических путей, не больше limit, без повторов и вложений друг в друга;
+// ни один путь не накрывает защищённый файл из protectedFiles.
+inline bool parsePathList(const std::string& field, size_t limit, const std::vector<std::string>& protectedFiles,
+	std::vector<std::string>& out) {
 	out.clear();
 	if (!field.empty() && field.back() != '\n') {
 		return false;
 	}
-	auto within = [](const std::string& path, const std::string& folder) {
-		return path.size() > folder.size() && path[folder.size()] == '\\' &&
-			equalsIgnoreAsciiCase(path.substr(0, folder.size()), folder);
-	};
 	for (size_t start = 0; start < field.size();) {
 		const size_t end = field.find('\n', start);
 		const std::string path = field.substr(start, end - start);
 		start = end + 1;
-		bool ok = isCanonicalRelativePath(path) && out.size() < MAX_PERSIST;
+		bool ok = isCanonicalRelativePath(path) && out.size() < limit;
 		for (const std::string& previous : out) {
-			ok = ok && !equalsIgnoreAsciiCase(previous, path) && !within(previous, path) && !within(path, previous);
+			ok = ok && !pathCovers(previous, path) && !pathCovers(path, previous);
 		}
-		for (const std::string& bin : bins) {
-			ok = ok && !equalsIgnoreAsciiCase(bin, path) && !within(bin, path);
+		for (const std::string& file : protectedFiles) {
+			ok = ok && !pathCovers(path, file);
 		}
 		if (!ok) {
 			out.clear();
 			return false;
 		}
 		out.push_back(path);
+	}
+	return true;
+}
+
+// Поле persist записи индекса: "путь\n" на строку, пути относительно корня приложения. Пути не повторяются
+// и не вложены друг в друга (junction внутри junction), и ни один не совпадает с файлом команды и не содержит
+// его: программа обновлялась бы вместе с настройками.
+inline bool parsePersistList(const std::string& field, const std::vector<std::string>& bins, std::vector<std::string>& out) {
+	return parsePathList(field, MAX_PERSIST, bins, out);
+}
+
+// Поле exclude (CAP_EXCLUDE): файлы и папки архива, которые не распаковываются (обновлялки, деинсталляторы).
+// Как persist: без повторов и вложений; не накрывает файл команды и иконку ярлыка — их обязаны найти
+// после распаковки — и не пересекается с persist ни в какую сторону: начальное содержимое persist
+// берётся из архива, и половина его, вырезанная exclude, — почти наверняка ошибка манифеста.
+inline bool parseExcludeList(const std::string& field, const std::vector<std::string>& bins, const std::vector<std::string>& icons,
+	const std::vector<std::string>& persist, std::vector<std::string>& out) {
+	std::vector<std::string> protectedFiles = bins;
+	protectedFiles.insert(protectedFiles.end(), icons.begin(), icons.end());
+	if (!parsePathList(field, MAX_EXCLUDE, protectedFiles, out)) {
+		return false;
+	}
+	for (const std::string& path : out) {
+		for (const std::string& kept : persist) {
+			if (pathCovers(path, kept) || pathCovers(kept, path)) {
+				out.clear();
+				return false;
+			}
+		}
 	}
 	return true;
 }

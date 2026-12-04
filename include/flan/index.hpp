@@ -45,6 +45,7 @@ struct IndexRecord {
 	std::string persist;
 	std::string env;
 	std::string depends;
+	std::string exclude;
 
 	// Пусто — этот клиент запись поддерживает. Иначе — почему она пропущена (§6.2, «Структура
 	// и значения»): значение, которое его проверки не пропускают. Такую запись нельзя ставить.
@@ -56,6 +57,9 @@ std::vector<CommandSpec> recordCommands(const IndexRecord& record);
 
 // Зависимости проверенной записи (DESIGN.md §7.13), строчными именами.
 std::vector<std::string> recordDepends(const IndexRecord& record);
+
+// Что не распаковывается из архива проверенной записи (DESIGN.md §7.3).
+std::vector<std::string> recordExclude(const IndexRecord& record);
 
 // Порядок записей в индексе: имя побайтово, при равных именах — числовой arch.
 // Генератор сортирует, а клиент проверяет порядок одной и той же функцией.

@@ -11,7 +11,7 @@
 
 namespace {
 
-	const std::set<std::string> TOP_LEVEL_KEYS = { "name", "version", "description", "homepage", "license", "bin", "shortcuts", "persist", "env", "depends", "arch" };
+	const std::set<std::string> TOP_LEVEL_KEYS = { "name", "version", "description", "homepage", "license", "bin", "shortcuts", "persist", "exclude", "env", "depends", "arch" };
 	const std::set<std::string> BIN_KEYS = { "path", "name", "args" };
 	const std::set<std::string> SHORTCUT_KEYS = { "name", "command", "icon" };
 	const std::set<std::string> ARCH_KEYS = { "url", "extract_dir", "sha256", "kind" };
@@ -352,6 +352,28 @@ bool loadManifest(const fs::path& file, bool requireHash, Manifest& out, std::ve
 		}
 	}
 
+	// exclude (этап 5, DESIGN.md §5.2, §7.3): что из архива не распаковывается. Есть ли эти пути
+	// в архиве — проверяет verifyPackageContents: опечатка иначе молча ничего бы не вырезала.
+	const auto excludeIt = doc.find("exclude");
+	if (excludeIt != doc.end()) {
+		std::vector<std::string> items;
+		bool valid = excludeIt->is_array() && !excludeIt->empty() && excludeIt->size() <= MAX_EXCLUDE;
+		for (size_t i = 0; valid && i < excludeIt->size(); i++) {
+			std::string canonical;
+			valid = (*excludeIt)[i].is_string() && normalizeRelativePath((*excludeIt)[i].get<std::string>(), canonical);
+			items.push_back(canonical);
+		}
+		std::vector<std::string> persist;
+		parsePersistList(out.persistList, out.bins, persist);
+		out.excludeList = formatLineList(items);
+		if (!valid || !parseExcludeList(out.excludeList, out.bins, out.shortcutIcons, persist, out.exclude)) {
+			errors.push_back(where + "'exclude' must be 1 to " + std::to_string(MAX_EXCLUDE) + " safe relative paths, " +
+				"not repeated, not nested, not covering a command's file or a shortcut icon, and not overlapping 'persist'");
+			out.excludeList.clear();
+			out.exclude.clear();
+		}
+	}
+
 	// arch: хотя бы одна сборка, у каждой url, sha256 и необязательные extract_dir, kind.
 	const auto archIt = doc.find("arch");
 	if (archIt == doc.end()) {
@@ -422,6 +444,9 @@ bool loadManifest(const fs::path& file, bool requireHash, Manifest& out, std::ve
 			if (target.kind == KIND_EXE &&
 				(out.bins.size() != 1 || out.bins[0].find('\\') != std::string::npos)) {
 				errors.push_back(label + "kind \"exe\" needs exactly one 'bin' that is a plain file name");
+			}
+			if (target.kind == KIND_EXE && !out.exclude.empty()) {
+				errors.push_back(label + "kind \"exe\" has nothing to exclude");
 			}
 			// У одиночного .exe других файлов нет: иконка ярлыка — только он сам.
 			for (const std::string& icon : out.shortcutIcons) {

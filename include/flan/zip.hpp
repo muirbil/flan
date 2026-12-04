@@ -60,5 +60,8 @@ const ZipEntry* findZipFile(const std::vector<ZipEntry>& entries, const std::str
 bool zipHasDirectory(const std::vector<ZipEntry>& entries, const std::string& dir);
 
 // Распаковка в каталог destination (существующий и пустой): только записи внутри extractDir
-// (пусто — весь архив), префикс срезается. Файлы создаются с CREATE_NEW и обычными атрибутами.
-bool extractZip(ZipArchive& archive, const std::string& extractDir, const std::string& destination, std::string& error);
+// (пусто — весь архив), префикс срезается. exclude — канонические пути от корня приложения (после
+// extractDir): совпавшая запись и всё внутри неё пропускаются (DESIGN.md §7.3). Файлы создаются
+// с CREATE_NEW и обычными атрибутами.
+bool extractZip(ZipArchive& archive, const std::string& extractDir, const std::vector<std::string>& exclude,
+	const std::string& destination, std::string& error);

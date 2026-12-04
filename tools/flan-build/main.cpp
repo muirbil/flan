@@ -573,7 +573,7 @@ namespace {
 			CachedArchive archive;
 			uint8_t guiBins = 0;
 			if (!downloadToCache(target.url, cacheDir, archive, error) ||
-				!verifyPackageContents(archive.path, target, manifest.bins, manifest.shortcutIcons, guiBins, error)) {
+				!verifyPackageContents(archive.path, target, manifest.bins, manifest.shortcutIcons, manifest.exclude, guiBins, error)) {
 				std::cerr << "Error: " << label << error << std::endl;
 				failed = true;
 				continue;
@@ -713,7 +713,7 @@ namespace {
 				}
 
 				uint8_t guiBins = 0;
-				if (!verifyPackageContents(archive.path, target, manifest.bins, manifest.shortcutIcons, guiBins, error)) {
+				if (!verifyPackageContents(archive.path, target, manifest.bins, manifest.shortcutIcons, manifest.exclude, guiBins, error)) {
 					std::cerr << "Error: " << label << error << std::endl;
 					failed = true;
 					continue;
@@ -749,6 +749,7 @@ namespace {
 				entry.env = manifest.envList;
 				entry.shortcuts = manifest.shortcutList;
 				entry.persist = manifest.persistList;
+				entry.exclude = manifest.excludeList;
 				entry.depends = manifest.dependsList;
 				for (const CommandSpec& command : manifest.commands) {
 					entry.scripts = entry.scripts || isScriptPath(command.path);
@@ -788,7 +789,14 @@ namespace {
 				if (!ok) {
 					error = "'" + rest + "' is not its file";
 				}
-				ok = ok && verifyPackageContents(source.archive, source.target, { rest }, {}, gui, error);
+				// Файл, который зависимость не распаковывает (exclude), после установки не найдётся.
+				for (const std::string& path : source.manifest->exclude) {
+					if (ok && pathCovers(path, rest)) {
+						ok = false;
+						error = "'" + rest + "' is excluded from its archive";
+					}
+				}
+				ok = ok && verifyPackageContents(source.archive, source.target, { rest }, {}, {}, gui, error);
 				if (!ok) {
 					std::cerr << "Error: " << label << dep << ": " << error << std::endl;
 					failed = true;

@@ -71,6 +71,7 @@ namespace {
 		std::string env = std::string();
 		uint8_t guiBins = 0;
 		std::string depends = std::string();
+		std::string exclude = std::string();
 	};
 
 	std::vector<uint8_t> rawIndex(const std::vector<Pkg>& pkgs, uint16_t entrySize = sizeof(IndexEntry)) {
@@ -99,6 +100,7 @@ namespace {
 		e.env = add(pkgs[i].env);
 		e.gui_bins = pkgs[i].guiBins;
 		e.depends = add(pkgs[i].depends);
+			e.exclude = add(pkgs[i].exclude);
 			e.required_caps = pkgs[i].caps;
 			for (int b = 0; b < 32; b++) e.sha256[b] = (uint8_t)(i * 32 + b);
 			// Запись короче известной (88 байт — индекс этапов 1–4): поля этапа 5 не пишутся.
@@ -557,6 +559,47 @@ void runIndexTests() {
 		skippedPersist("CAP_PERSIST without persist", "", CAP_PERSIST, "disagree");
 	}
 	{
+		// exclude (этап 5): не задевает файлы команд, иконки ярлыков и persist; '+' в путях (с этапа 5).
+		auto excludePkg = [](const std::string& field, uint32_t caps, const std::string& persist = std::string(),
+			const std::string& shortcuts = std::string()) {
+			auto p = goodPkgs();
+			p[3].exclude = field;
+			p[3].persist = persist;
+			p[3].shortcuts = shortcuts;
+			p[3].caps = caps | (persist.empty() ? 0 : CAP_PERSIST) | (shortcuts.empty() ? 0 : CAP_SHORTCUT);
+			p[3].extractDir = "tools-1.0+2";
+			return rawIndex(p);
+		};
+		IndexView v;
+		std::string err;
+		IndexRecord r;
+		check(v.open(excludePkg("updater.exe\nbin\\uninstall.exe\ndocs+extra\n", CAP_EXCLUDE, "config\n", "Tool\ta\tbin\\a.ico\n"), err, testTrust()) &&
+			v.validateAll(err) && v.find("tools", ARCH_X64, r, err) == FindResult::Found && r.extractDir == "tools-1.0+2" &&
+			recordExclude(r).size() == 3 && recordExclude(r)[2] == "docs+extra", "exclude accepted, '+' in extract_dir and exclude", err);
+		auto skippedExclude = [&](const char* label, const std::string& field, uint32_t caps, const char* reason,
+			const std::string& persist = std::string(), const std::string& shortcuts = std::string()) {
+			expectSkipped(label, excludePkg(field, caps, persist, shortcuts), reason, "tools", ARCH_X64, false);
+		};
+		skippedExclude("exclude of a command's file", "BIN\\A.EXE\n", CAP_EXCLUDE, "unsafe exclude");
+		skippedExclude("exclude of a folder holding a command", "bin\n", CAP_EXCLUDE, "unsafe exclude");
+		skippedExclude("exclude of a shortcut icon", "icons\n", CAP_EXCLUDE, "unsafe exclude", "", "Tool\ta\ticons\\a.ico\n");
+		skippedExclude("exclude of a persist path", "config\n", CAP_EXCLUDE, "unsafe exclude", "config\n");
+		skippedExclude("exclude inside a persist path", "config\\defaults.ini\n", CAP_EXCLUDE, "unsafe exclude", "config\n");
+		skippedExclude("exclude holding a persist path", "data\n", CAP_EXCLUDE, "unsafe exclude", "data\\cache\n");
+		skippedExclude("nested exclude paths", "docs\ndocs\\a.txt\n", CAP_EXCLUDE, "unsafe exclude");
+		skippedExclude("exclude traversal", "..\\x\n", CAP_EXCLUDE, "unsafe exclude");
+		skippedExclude("exclude without CAP_EXCLUDE", "updater.exe\n", 0, "disagree");
+		skippedExclude("CAP_EXCLUDE without exclude", "", CAP_EXCLUDE, "disagree");
+	}
+	{
+		// Индекс клиента 0.5.0 (entry_size = 136): поля exclude нет — оно пустое.
+		IndexView v;
+		std::string err;
+		IndexRecord r;
+		check(v.open(rawIndex(goodPkgs(), offsetof(IndexEntry, exclude)), err, testTrust()) && v.validateAll(err) &&
+			v.find("tools", ARCH_X64, r, err) == FindResult::Found && r.exclude.empty() && r.skipped.empty(), "entry_size 136 accepted", err);
+	}
+	{
 		// bin_specs и env (шаг 5 этапа 5): имена команд, постоянные аргументы, переменные окружения.
 		auto specPkg = [](const std::string& specs, const std::string& env, uint32_t caps, const std::string& bins = "bin\\a.exe;bin\\b.exe",
 			const std::string& shortcuts = std::string(), uint8_t gui = 0) {
@@ -761,6 +804,7 @@ void runIndexTests() {
 	badPkg("exe with two bins", [](Pkg& p) { p.kind = KIND_EXE; p.extractDir = ""; p.bins = "a.exe;b.exe"; });
 	badPkg("exe with a folder in bin", [](Pkg& p) { p.kind = KIND_EXE; p.extractDir = ""; p.bins = "bin\\jq.exe"; });
 	badPkg("exe with extract_dir", [](Pkg& p) { p.kind = KIND_EXE; p.bins = "rg.exe"; });
+	badPkg("exe with exclude", [](Pkg& p) { p.kind = KIND_EXE; p.extractDir = ""; p.bins = "rg.exe"; p.exclude = "x.txt\n"; p.caps = CAP_EXCLUDE; });
 
 	// Пакет flan и зарезервированная команда flan (DESIGN.md §5.3).
 	beginSuite("index: the flan package");
@@ -915,6 +959,11 @@ void runIndexTests() {
 		check(buildIndexFile(entries, 1795000001, testKey(), file, err) && v.open(file, err, testTrust()) && v.validateAll(err) &&
 			v.find("viewer", ARCH_X64, r, err) == FindResult::Found && r.requiredCaps == (CAP_GUI | CAP_SHORTCUT) &&
 			r.shortcuts == "Viewer\ttool\t\n", "writer: shortcuts with CAP_SHORTCUT", err);
+
+		entries[0].exclude = "updater.exe\n";
+		check(buildIndexFile(entries, 1795000002, testKey(), file, err) && v.open(file, err, testTrust()) && v.validateAll(err) &&
+			v.find("viewer", ARCH_X64, r, err) == FindResult::Found && r.requiredCaps == (CAP_GUI | CAP_SHORTCUT | CAP_EXCLUDE) &&
+			r.exclude == "updater.exe\n", "writer: exclude with CAP_EXCLUDE", err);
 	}
 	{
 		std::vector<uint8_t> file;

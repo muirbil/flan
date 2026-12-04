@@ -61,6 +61,7 @@ struct IndexEntry {
 	StrRef   persist;									// "путь\n"…
 	StrRef   env;										// "ИМЯ\tзначение\n"…
 	StrRef   depends;									// "имя\n"…
+	StrRef   exclude;									// "путь\n"…; в индексах с entry_size = 136 его нет
 };
 
 #pragma pack(pop)
@@ -70,10 +71,12 @@ static_assert(sizeof(Envelope) == 88, "Envelope layout changed!");
 static_assert(offsetof(Envelope, signature) == 24, "Envelope signature offset changed!");
 static_assert(sizeof(IndexHeader) == 32, "IndexHeader layout changed!");
 static_assert(sizeof(StrRef) == 8, "StrRef layout changed!");
-static_assert(sizeof(IndexEntry) == 136, "IndexEntry layout changed!");
+static_assert(sizeof(IndexEntry) == 144, "IndexEntry layout changed!");
 // Первые 88 байт — запись этапов 1–4: клиенты 0.4.x читают только их.
 static_assert(offsetof(IndexEntry, required_caps) == 88, "IndexEntry stage 1-4 part changed!");
 static_assert(offsetof(IndexEntry, bin_specs) == 96, "IndexEntry stage 5 part changed!");
+// Первые 136 байт — запись клиента 0.5.0: exclude он не видит, а запись с ним пропускает по CAP_EXCLUDE.
+static_assert(offsetof(IndexEntry, exclude) == 136, "IndexEntry 0.5.0 part changed!");
 
 constexpr char ENVELOPE_MAGIC[8] = { 'F', 'L', 'A', 'N', 'I', 'D', 'X', '\0' };
 constexpr char INDEX_BODY_MAGIC[8] = { 'F', 'L', 'A', 'N', 'B', 'O', 'D', 'Y' };
@@ -106,9 +109,10 @@ constexpr uint32_t CAP_PERSIST = 0x10;
 constexpr uint32_t CAP_ENV = 0x20;
 constexpr uint32_t CAP_DEPENDS = 0x40;
 constexpr uint32_t CAP_7Z = 0x80;
+constexpr uint32_t CAP_EXCLUDE = 0x100;
 
 // Что умеет этот клиент. Запись с другими битами пропускается.
-constexpr uint32_t KNOWN_CAPS = CAP_GUI | CAP_BIN_SPEC | CAP_SCRIPT | CAP_SHORTCUT | CAP_PERSIST | CAP_ENV | CAP_DEPENDS;
+constexpr uint32_t KNOWN_CAPS = CAP_GUI | CAP_BIN_SPEC | CAP_SCRIPT | CAP_SHORTCUT | CAP_PERSIST | CAP_ENV | CAP_DEPENDS | CAP_EXCLUDE;
 
 // Потолки из DESIGN.md §6.1 и §5.3.
 constexpr uint64_t MAX_INDEX_FILE_SIZE = 8ull * 1024 * 1024;

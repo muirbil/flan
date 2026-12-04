@@ -126,8 +126,8 @@ namespace {
 	}
 }
 
-bool verifyPackageContents(const std::string& archivePath, const ArchTarget& target,
-	const std::vector<std::string>& bins, const std::vector<std::string>& files, uint8_t& guiBins, std::string& error) {
+bool verifyPackageContents(const std::string& archivePath, const ArchTarget& target, const std::vector<std::string>& bins,
+	const std::vector<std::string>& files, const std::vector<std::string>& exclude, uint8_t& guiBins, std::string& error) {
 
 	guiBins = 0;
 	if (target.kind == KIND_EXE) {
@@ -173,6 +173,14 @@ bool verifyPackageContents(const std::string& archivePath, const ArchTarget& tar
 	for (const std::string& file : files) {
 		if (findZipFile(archive.entries(), prefix + file) == nullptr) {
 			error = "'" + file + "' is not a file in the archive (looked for '" + prefix + file + "')";
+			return false;
+		}
+	}
+
+	// exclude — файл или папка архива: путь, которого нет, — опечатка, и обновлялка осталась бы на месте.
+	for (const std::string& path : exclude) {
+		if (findZipFile(archive.entries(), prefix + path) == nullptr && !zipHasDirectory(archive.entries(), prefix + path)) {
+			error = "exclude '" + path + "' is not in the archive (looked for '" + prefix + path + "')";
 			return false;
 		}
 	}

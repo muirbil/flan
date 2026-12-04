@@ -640,11 +640,17 @@ bool zipHasDirectory(const std::vector<ZipEntry>& entries, const std::string& di
 	return false;
 }
 
-bool extractZip(ZipArchive& archive, const std::string& extractDir, const std::string& destination, std::string& error) {
+bool extractZip(ZipArchive& archive, const std::string& extractDir, const std::vector<std::string>& exclude,
+	const std::string& destination, std::string& error) {
 	const std::wstring prefix = s2ws(extractDir);
 	if (!prefix.empty() && !zipHasDirectory(archive.entries(), extractDir)) {
 		error = "the archive has no folder '" + extractDir + "'";
 		return false;
+	}
+
+	std::vector<std::wstring> skipped;
+	for (const std::string& path : exclude) {
+		skipped.push_back(s2ws(path));
 	}
 
 	for (const ZipEntry& entry : archive.entries()) {
@@ -659,6 +665,16 @@ bool extractZip(ZipArchive& archive, const std::string& extractDir, const std::s
 				continue;									// вне extract_dir — пропускается
 			}
 			rel = rest;
+		}
+
+		// exclude (§7.3): сама запись или всё внутри неё.
+		bool excluded = false;
+		for (const std::wstring& path : skipped) {
+			std::wstring rest;
+			excluded = excluded || equalIgnoreCaseOrdinal(rel, path) || insideDirectory(rel, path, rest);
+		}
+		if (excluded) {
+			continue;
 		}
 
 		std::string relative;

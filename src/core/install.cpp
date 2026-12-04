@@ -690,7 +690,7 @@ static ExitCode installChained(const FlanPaths& paths, const std::string& reques
 			return abort(ExitCode::Integrity);
 		}
 
-		if (!extractZip(zip, entry.extractDir, staging, error)) {
+		if (!extractZip(zip, entry.extractDir, recordExclude(entry), staging, error)) {
 			con::err << "Error: failed to extract " << label << ": " << error << "." << con::endl;
 			return abort(ExitCode::Error);
 		}

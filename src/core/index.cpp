@@ -282,6 +282,9 @@ namespace {
 		if (((entry.required_caps & CAP_DEPENDS) != 0) != !out.depends.empty()) {
 			return "depends and its capability bit disagree";
 		}
+		if (((entry.required_caps & CAP_EXCLUDE) != 0) != !out.exclude.empty()) {
+			return "exclude and its capability bit disagree";
+		}
 
 		if (!isSafePackageName(out.name)) {
 			return "unsafe package name";
@@ -344,15 +347,26 @@ namespace {
 		if (!parsePersistList(out.persist, out.bins, persist)) {
 			return "unsafe persist";
 		}
+		// exclude (§7.3) — не задевает файлы команд, иконки ярлыков и persist.
+		std::vector<std::string> icons;
+		for (const ShortcutSpec& shortcut : shortcuts) {
+			if (!shortcut.icon.empty()) {
+				icons.push_back(shortcut.icon);
+			}
+		}
+		std::vector<std::string> exclude;
+		if (!parseExcludeList(out.exclude, out.bins, icons, persist, exclude)) {
+			return "unsafe exclude";
+		}
 		if (!isSafeDescription(out.description)) {
 			return "unsafe description";
 		}
 
 		// Одиночный .exe (DESIGN.md §5.2): файл ложится в каталог версии под единственным
-		// именем из bins, поэтому подкаталогов в нём быть не может, а extract_dir не к чему применить.
-		if (entry.kind == KIND_EXE &&
-			(out.bins.size() != 1 || out.bins[0].find('\\') != std::string::npos || isScriptPath(out.bins[0]) || !out.extractDir.empty())) {
-			return "an exe package must have exactly one bin without folders and no extract_dir";
+		// именем из bins, поэтому подкаталогов в нём быть не может, а extract_dir и exclude не к чему применить.
+		if (entry.kind == KIND_EXE && (out.bins.size() != 1 || out.bins[0].find('\\') != std::string::npos ||
+			isScriptPath(out.bins[0]) || !out.extractDir.empty() || !out.exclude.empty())) {
+			return "an exe package must have exactly one bin without folders, no extract_dir and no exclude";
 		}
 
 		// Пакет flan — сам flan (DESIGN.md §5.3, §7.9): один flan.exe и никаких новых возможностей,
@@ -388,6 +402,13 @@ std::vector<std::string> recordDepends(const IndexRecord& record) {
 	return depends;
 }
 
+std::vector<std::string> recordExclude(const IndexRecord& record) {
+	// Защищённые файлы здесь не нужны: пересечения отвергнуты в decode.
+	std::vector<std::string> exclude;
+	parsePathList(record.exclude, MAX_EXCLUDE, {}, exclude);										// проверено в decode
+	return exclude;
+}
+
 bool IndexView::decode(uint32_t i, const IndexEntry& entry, IndexRecord& out, std::string& error) const {
 	out = IndexRecord();
 
@@ -397,7 +418,8 @@ bool IndexView::decode(uint32_t i, const IndexEntry& entry, IndexRecord& out, st
 		!stringAt(entry.url, out.url) || !stringAt(entry.extract_dir, out.extractDir) ||
 		!stringAt(entry.bins, bins) || !stringAt(entry.description, out.description) ||
 		!stringAt(entry.bin_specs, out.binSpecs) || !stringAt(entry.shortcuts, out.shortcuts) ||
-		!stringAt(entry.persist, out.persist) || !stringAt(entry.env, out.env) || !stringAt(entry.depends, out.depends)) {
+		!stringAt(entry.persist, out.persist) || !stringAt(entry.env, out.env) || !stringAt(entry.depends, out.depends) ||
+		!stringAt(entry.exclude, out.exclude)) {
 		error = "index entry " + std::to_string(i) + ": string is out of bounds";
 		return false;
 	}

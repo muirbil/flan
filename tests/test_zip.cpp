@@ -254,7 +254,7 @@ namespace {
 
 		const std::string dest = testDir + "\\распаковка";
 		createDirectory(dest);
-		check(extractZip(archive, "APP-1.0", dest, error), "extractZip with extract_dir", error);
+		check(extractZip(archive, "APP-1.0", {}, dest, error), "extractZip with extract_dir", error);
 		check(readText(dest + "\\bin\\tool.exe") == mixed, "extracted deflate file");
 		check(readText(dest + "\\README.txt") == "stored" && readText(dest + "\\desc.txt") == "with a data descriptor",
 			"extracted stored and descriptor files");
@@ -264,13 +264,31 @@ namespace {
 
 		const std::string all = testDir + "\\целиком";
 		createDirectory(all);
-		check(extractZip(archive, "", all, error) && readText(all + "\\outside.txt") == "skipped" &&
+		check(extractZip(archive, "", {}, all, error) && readText(all + "\\outside.txt") == "skipped" &&
 			isDirectory(all + "\\app-1.0\\bin"), "extractZip without extract_dir", error);
 
 		const std::string missing = testDir + "\\нет";
 		createDirectory(missing);
-		check(!extractZip(archive, "other", missing, error), "extractZip: missing extract_dir", error);
-		check(!extractZip(archive, "outside.txt", missing, error), "extractZip: extract_dir is a file", error);
+		check(!extractZip(archive, "other", {}, missing, error), "extractZip: missing extract_dir", error);
+		check(!extractZip(archive, "outside.txt", {}, missing, error), "extractZip: extract_dir is a file", error);
+
+		// exclude: пути от корня приложения, без учёта регистра; папка — со всем содержимым.
+		const std::string trimmed = testDir + "\\без лишнего";
+		createDirectory(trimmed);
+		check(extractZip(archive, "app-1.0", { "BIN", "readme.txt", "dots\\x.txt", "no-such-file" }, trimmed, error), "extractZip with exclude", error);
+		// У dots\ нет своей записи-каталога: без x.txt папки нет вовсе.
+		check(!pathExists(trimmed + "\\bin") && !pathExists(trimmed + "\\README.txt") && !pathExists(trimmed + "\\dots\\x.txt"),
+			"excluded file, folder and nested file are not unpacked");
+		check(readText(trimmed + "\\desc.txt") == "with a data descriptor" && isRegularFile(trimmed + "\\empty.txt"),
+			"the rest is unpacked");
+		const std::string partial = testDir + "\\частично";
+		createDirectory(partial);
+		check(extractZip(archive, "app-1.0", { "bi", "bin\\tool" }, partial, error) && readText(partial + "\\bin\\tool.exe") == mixed,
+			"a name prefix is not a folder", error);
+		const std::string rooted = testDir + "\\от корня";
+		createDirectory(rooted);
+		check(extractZip(archive, "", { "app-1.0\\bin" }, rooted, error) && !pathExists(rooted + "\\app-1.0\\bin") &&
+			readText(rooted + "\\outside.txt") == "skipped", "exclude without extract_dir", error);
 	}
 
 	void testNames() {

@@ -31,6 +31,8 @@ struct Manifest {
 	std::string shortcutList;							// поле shortcuts индекса (DESIGN.md §6.2); пусто — ярлыков нет
 	std::vector<std::string> shortcutIcons;				// иконки ярлыков: обязаны быть в архиве
 	std::string persistList;							// поле persist индекса; пусто — нет
+	std::vector<std::string> exclude;					// что не распаковывается: обязано быть в архиве
+	std::string excludeList;							// поле exclude индекса; пусто — нет
 	std::vector<CommandSpec> commands;					// команды; из bin-объектов — тогда пишется bin_specs
 	std::string binSpecList;							// поле bin_specs; пусто — команды по bins
 	std::string envList;								// поле env; пусто — нет
@@ -63,11 +65,12 @@ struct CachedArchive {
 bool downloadToCache(const std::string& url, const fs::path& cacheDir, CachedArchive& out, std::string& error);
 bool findInCache(const fs::path& cacheDir, const std::string& sha256, CachedArchive& out);
 
-// Проверяет скачанный файл (DESIGN.md §8): у zip — что extract_dir в архиве есть, а каждый bin —
-// файл внутри него; у exe — заголовок PE и его архитектуру. guiBins — бит i у команды i, если её
-// файл — GUI-программа (подсистема PE = 2; DESIGN.md §6.2, gui_bins).
-bool verifyPackageContents(const std::string& path, const ArchTarget& target,
-	const std::vector<std::string>& bins, const std::vector<std::string>& files, uint8_t& guiBins, std::string& error);
+// Проверяет скачанный файл (DESIGN.md §8): у zip — что extract_dir в архиве есть, каждый bin и
+// каждый файл из files — файл внутри него, а каждый путь exclude — файл или папка в нём; у exe —
+// заголовок PE и его архитектуру. guiBins — бит i у команды i, если её файл — GUI-программа
+// (подсистема PE = 2; DESIGN.md §6.2, gui_bins).
+bool verifyPackageContents(const std::string& path, const ArchTarget& target, const std::vector<std::string>& bins,
+	const std::vector<std::string>& files, const std::vector<std::string>& exclude, uint8_t& guiBins, std::string& error);
 
 // Заголовок PE одиночного .exe: MZ, PE\0\0, исполняемый образ, не DLL, Machine == arch.
 // data — начало файла; size — сколько байт прочитано.
@@ -91,6 +94,7 @@ struct BuildEntry {
 	std::string binSpecs;								// поле bin_specs; непустое — CAP_BIN_SPEC
 	std::string env;									// поле env; непустое — CAP_ENV
 	std::string depends;								// поле depends; непустое — CAP_DEPENDS
+	std::string exclude;								// поле exclude; непустое — CAP_EXCLUDE
 	bool scripts = false;								// есть команда .bat/.cmd — CAP_SCRIPT
 };
 
