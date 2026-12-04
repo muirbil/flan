@@ -111,6 +111,18 @@ void runReceiptTests() {
 		noBins.bins.clear();
 		expectCorrupt("empty bins without commands", formatReceipt(noBins));
 		expectCorrupt("command name with a space", formatReceipt(sampleReceipt()) + "commands=a b\n");
+
+		// Зависимости и пометка auto=1 (шаг 6): без них строк нет вовсе.
+		Receipt dependent = sampleReceipt();
+		check(formatReceipt(dependent).find("depends=") == std::string::npos && formatReceipt(dependent).find("auto=") == std::string::npos,
+			"no depends and auto lines by default");
+		dependent.depends = { "temurin-jdk", "fd" };
+		dependent.autoInstalled = true;
+		check(parseReceipt(formatReceipt(dependent), parsed, error) && parsed.depends == dependent.depends && parsed.autoInstalled,
+			"depends and auto round trip", error);
+		check(parseReceipt(formatReceipt(sampleReceipt()), parsed, error) && !parsed.autoInstalled, "auto is off by default", error);
+		expectCorrupt("auto=0", formatReceipt(sampleReceipt()) + "auto=0\n");
+		expectCorrupt("uppercase dependency", formatReceipt(sampleReceipt()) + "depends=FD\n");
 	}
 	{
 		std::string crlf;
@@ -263,6 +275,8 @@ void runReceiptTests() {
 			formatShimFile(spec));
 		check(parseShimFile(formatShimFile(spec), target, package, gui) && target == spec.target && package == "app" && !gui,
 			".shim with args and env still parses");
+		check(shimTemplate("$dir(temurin-jdk)\\bin;$dir(FD);$dir", "ghidra", "11.4", { { "temurin-jdk", "25.0.1+8" }, { "fd", "10.2.0" } }) ==
+			"$bin\\..\\apps\\temurin-jdk\\25.0.1+8\\bin;$bin\\..\\apps\\fd\\10.2.0;$bin\\..\\apps\\ghidra\\11.4", "$dir(dep) in .shim");
 	}
 	{
 		// .bat этапов 1–2 — только чтение (переход).

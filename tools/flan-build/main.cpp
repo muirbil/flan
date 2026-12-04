@@ -15,6 +15,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <set>
 
 // flan-build — генератор индекса и его ключей (DESIGN.md §8, §6.3).
@@ -383,6 +384,38 @@ namespace {
 		return true;
 	}
 
+	// Цепочка зависимостей от name (DESIGN.md §7.13): без цикла и не длиннее MAX_DEPENDS_DEPTH пакетов.
+	// Неизвестные имена пропускаются — о них отдельная ошибка.
+	bool walkDependencies(const std::map<std::string, const Manifest*>& byName, const std::string& name,
+		std::vector<std::string>& chain, std::string& problem) {
+		chain.push_back(name);
+		auto shown = [&]() {
+			std::string text;
+			for (const std::string& link : chain) {
+				text += (text.empty() ? "" : " -> ") + link;
+			}
+			return text;
+		};
+		if (chain.size() > MAX_DEPENDS_DEPTH) {
+			problem = "dependencies go deeper than " + std::to_string(MAX_DEPENDS_DEPTH) + " levels: " + shown();
+			return false;
+		}
+		const auto found = byName.find(name);
+		if (found != byName.end()) {
+			for (const std::string& dep : found->second->depends) {
+				if (std::find(chain.begin(), chain.end(), dep) != chain.end()) {
+					problem = "dependency cycle: " + shown() + " -> " + dep;
+					return false;
+				}
+				if (!walkDependencies(byName, dep, chain, problem)) {
+					return false;
+				}
+			}
+		}
+		chain.pop_back();
+		return true;
+	}
+
 	bool loadManifests(const fs::path& packagesDir, bool requireHash, std::vector<Manifest>& manifests) {
 		std::error_code ec;
 		if (!fs::is_directory(packagesDir, ec)) {
@@ -438,7 +471,7 @@ namespace {
 				}
 				// Самообновление работает в любом клиенте с 0.5.0: у записи flan нет новых возможностей (§6.2).
 				const bool plain = manifest.binSpecList.empty() && manifest.envList.empty() && manifest.shortcutList.empty() &&
-					manifest.persistList.empty();
+					manifest.persistList.empty() && manifest.depends.empty();
 				if (manifest.bins.size() != 1 || manifest.bins[0] != "flan.exe" || !allExe || !plain) {
 					errors.push_back(file.filename().string() + ": the flan package must be a single flan.exe with kind exe for every arch");
 					continue;
@@ -449,6 +482,37 @@ namespace {
 				continue;
 			}
 			manifests.push_back(std::move(manifest));
+		}
+
+		// Зависимости (DESIGN.md §7.13): есть в репозитории и собраны для каждой архитектуры зависящего пакета —
+		// клиент берёт зависимость для той же архитектуры ОС. Цикл и глубину клиент проверяет ещё раз при установке.
+		std::map<std::string, const Manifest*> byName;
+		for (const Manifest& manifest : manifests) {
+			byName[manifest.name] = &manifest;
+		}
+		for (const Manifest& manifest : manifests) {
+			const std::string where = manifest.path.filename().string() + ": ";
+			for (const std::string& dep : manifest.depends) {
+				const auto found = byName.find(dep);
+				if (found == byName.end()) {
+					errors.push_back(where + "dependency '" + dep + "' is not in the repository");
+					continue;
+				}
+				for (const ArchTarget& target : manifest.targets) {
+					bool built = false;
+					for (const ArchTarget& other : found->second->targets) {
+						built = built || other.arch == target.arch;
+					}
+					if (!built) {
+						errors.push_back(where + "dependency '" + dep + "' has no " + target.archKey + " build");
+					}
+				}
+			}
+			std::vector<std::string> chain;
+			std::string problem;
+			if (!walkDependencies(byName, manifest.name, chain, problem)) {
+				errors.push_back(where + problem);
+			}
 		}
 
 		for (const std::string& error : errors) {
@@ -615,6 +679,16 @@ namespace {
 		std::string error;
 		bool failed = false;
 
+		// Проверенные архивы по (пакет, архитектура) и записи, чьи команды запускают файлы зависимостей:
+		// эти файлы ищутся в архиве зависимости той же архитектуры, когда скачаны все.
+		struct Built {
+			std::string archive;
+			ArchTarget target;
+			const Manifest* manifest;
+		};
+		std::map<std::pair<std::string, uint8_t>, Built> built;
+		std::vector<std::pair<size_t, const Manifest*>> usingDependencies;
+
 		for (const Manifest& manifest : manifests) {
 			for (const ArchTarget& target : manifest.targets) {
 				const std::string label = manifest.name + " " + target.archKey + ": ";
@@ -675,7 +749,51 @@ namespace {
 				entry.env = manifest.envList;
 				entry.shortcuts = manifest.shortcutList;
 				entry.persist = manifest.persistList;
+				entry.depends = manifest.dependsList;
+				built[{ manifest.name, target.arch }] = Built{ archive.path, target, &manifest };
+				for (const CommandSpec& command : manifest.commands) {
+					if (command.path[0] == '$') {
+						usingDependencies.emplace_back(entries.size(), &manifest);
+						break;
+					}
+				}
 				entries.push_back(entry);
+			}
+		}
+
+		// Команды на файлы зависимостей: файл есть в её архиве; GUI-бит — по его заголовку PE.
+		for (const auto& user : usingDependencies) {
+			BuildEntry& entry = entries[user.first];
+			const Manifest& manifest = *user.second;
+			for (size_t c = 0; c < manifest.commands.size(); c++) {
+				std::string dep;
+				std::string rest;
+				if (!splitDependencyPath(manifest.commands[c].path, dep, rest)) {
+					continue;
+				}
+				const std::string label = manifest.name + " " + archName(entry.arch) + ": command '" + manifest.commands[c].name + "': ";
+				const auto found = built.find({ dep, entry.arch });
+				if (found == built.end()) {
+					std::cerr << "Error: " << label << "the " << archName(entry.arch) << " build of " << dep << " is not available" << std::endl;
+					failed = true;
+					continue;
+				}
+				const Built& source = found->second;
+				uint8_t gui = 0;
+				// Одиночный .exe ложится под своим единственным именем из bins.
+				bool ok = source.target.kind != KIND_EXE || equalsIgnoreAsciiCase(rest, source.manifest->bins[0]);
+				if (!ok) {
+					error = "'" + rest + "' is not its file";
+				}
+				ok = ok && verifyPackageContents(source.archive, source.target, { rest }, {}, gui, error);
+				if (!ok) {
+					std::cerr << "Error: " << label << dep << ": " << error << std::endl;
+					failed = true;
+					continue;
+				}
+				if (gui & 1) {
+					entry.guiBins = (uint8_t)(entry.guiBins | (1u << c));
+				}
 			}
 		}
 

@@ -138,6 +138,8 @@ namespace {
 		// --set-caps <in> <out> <рабочий ключ> <пакет> <маска>: копия индекса, где у всех записей пакета
 		// required_caps = маска, переподписанная ключом (сквозная проверка пропуска записей, DESIGN.md §6.2;
 		// только тестовые ключи). flan-build такой индекс не соберёт: он проверяет, что клиент примет всё.
+		// ... --depends-from <другой пакет>: ещё и поле depends — то же, что у другого пакета (цикл зависимостей,
+		// который flan-build не пропустит, для проверки клиента).
 		if (mode == "--set-caps" && argc > 6) {
 			std::vector<uint8_t> file;
 			std::string error;
@@ -173,13 +175,28 @@ namespace {
 			std::memcpy(&header, body.data(), sizeof(header));
 			const std::string package = argv[5];
 			const uint32_t caps = (uint32_t)std::strtoul(argv[6], nullptr, 0);
-			int changed = 0;
-			for (uint32_t i = 0; i < header.entry_count && header.entry_size >= offsetof(IndexEntry, required_caps) + 4; i++) {
-				uint8_t* entry = body.data() + sizeof(IndexHeader) + (size_t)i * header.entry_size;
+			const std::string dependsFrom = argc > 8 && std::string(argv[7]) == "--depends-from" ? argv[8] : "";
+			auto entryAt = [&](uint32_t i) { return body.data() + sizeof(IndexHeader) + (size_t)i * header.entry_size; };
+			auto nameOf = [&](const uint8_t* entry) {
 				StrRef name;
 				std::memcpy(&name, entry + offsetof(IndexEntry, name), sizeof(name));
-				if (std::string(reinterpret_cast<const char*>(body.data() + header.strings_offset + name.off), name.len) == package) {
+				return std::string(reinterpret_cast<const char*>(body.data() + header.strings_offset + name.off), name.len);
+			};
+			const bool full = header.entry_size >= sizeof(IndexEntry);
+			StrRef depends = {};
+			for (uint32_t i = 0; full && !dependsFrom.empty() && i < header.entry_count; i++) {
+				if (nameOf(entryAt(i)) == dependsFrom) {
+					std::memcpy(&depends, entryAt(i) + offsetof(IndexEntry, depends), sizeof(depends));
+				}
+			}
+			int changed = 0;
+			for (uint32_t i = 0; i < header.entry_count && header.entry_size >= offsetof(IndexEntry, required_caps) + 4; i++) {
+				uint8_t* entry = entryAt(i);
+				if (nameOf(entry) == package) {
 					std::memcpy(entry + offsetof(IndexEntry, required_caps), &caps, sizeof(caps));
+					if (full && !dependsFrom.empty()) {
+						std::memcpy(entry + offsetof(IndexEntry, depends), &depends, sizeof(depends));
+					}
 					changed++;
 				}
 			}

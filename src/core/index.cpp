@@ -279,8 +279,8 @@ namespace {
 		if (((entry.required_caps & CAP_ENV) != 0) != !out.env.empty()) {
 			return "env and its capability bit disagree";
 		}
-		if (!out.depends.empty()) {
-			return "it uses fields this flan does not support";
+		if (((entry.required_caps & CAP_DEPENDS) != 0) != !out.depends.empty()) {
+			return "depends and its capability bit disagree";
 		}
 
 		if (!isSafePackageName(out.name)) {
@@ -300,8 +300,12 @@ namespace {
 		if (!(bins.empty() && !out.binSpecs.empty()) && !parseBinList(bins, out.bins)) {
 			return "unsafe bins";
 		}
-		// Команды: из bin_specs, а без них — по одной на элемент bins (§6.2). Зависимостей этот клиент ещё не знает.
-		const std::vector<std::string> depends;
+		// Зависимости (§7.13): только имена; есть ли они в индексе и нет ли цикла — проверяет install.
+		std::vector<std::string> depends;
+		if (!parseDependsList(out.depends, out.name, depends)) {
+			return "unsafe depends";
+		}
+		// Команды: из bin_specs, а без них — по одной на элемент bins (§6.2).
 		std::vector<CommandSpec> commands;
 		if (out.binSpecs.empty()) {
 			commands = commandsFromBins(out.bins);
@@ -365,8 +369,14 @@ std::vector<CommandSpec> recordCommands(const IndexRecord& record) {
 	if (record.binSpecs.empty()) {
 		return commandsFromBins(record.bins);
 	}
-	parseCommandSpecs(record.binSpecs, record.bins, std::vector<std::string>(), false, commands);	// проверено в decode
+	parseCommandSpecs(record.binSpecs, record.bins, recordDepends(record), false, commands);		// проверено в decode
 	return commands;
+}
+
+std::vector<std::string> recordDepends(const IndexRecord& record) {
+	std::vector<std::string> depends;
+	parseDependsList(record.depends, record.name, depends);											// проверено в decode
+	return depends;
 }
 
 bool IndexView::decode(uint32_t i, const IndexEntry& entry, IndexRecord& out, std::string& error) const {

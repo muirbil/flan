@@ -54,6 +54,9 @@ struct IndexRecord {
 // Команды проверенной записи (DESIGN.md §6.2): из bin_specs, а без них — по одной на элемент bins.
 std::vector<CommandSpec> recordCommands(const IndexRecord& record);
 
+// Зависимости проверенной записи (DESIGN.md §7.13), строчными именами.
+std::vector<std::string> recordDepends(const IndexRecord& record);
+
 // Порядок записей в индексе: имя побайтово, при равных именах — числовой arch.
 // Генератор сортирует, а клиент проверяет порядок одной и той же функцией.
 int compareIndexKeys(const std::string& nameA, uint8_t archA, const std::string& nameB, uint8_t archB);

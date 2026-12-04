@@ -246,7 +246,7 @@ ExitCode upgradePackages(const FlanPaths& paths, const std::vector<std::string>&
 	}
 
 	for (const std::string& name : packages) {
-		remember(result, installPackage(paths, name));
+		remember(result, installPackage(paths, name, InstallReason::Upgrade));
 	}
 
 	// Сам flan — последним: новые пакеты уже стоят, даже если с ним что-то не так.

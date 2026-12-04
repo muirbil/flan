@@ -16,8 +16,17 @@ ExitCode findBuildForThisSystem(const IndexView& index, const std::string& name,
 ExitCode fetchArchive(const FlanPaths& paths, const IndexRecord& entry, const std::string& sha256,
 	const std::string& label, std::string& archive);
 
-// Транзакция установки / обновления (DESIGN.md §7.6). Вызывается под блокировкой.
-ExitCode installPackage(const FlanPaths& paths, const std::string& requestedName);
+// Кто просит пакет (§7.13): пользователь (install снимает пометку auto=1), upgrade (пометка сохраняется)
+// или другой пакет — как зависимость (новая установка — с auto=1).
+enum class InstallReason {
+	User,
+	Upgrade,
+	Dependency,
+};
+
+// Транзакция установки / обновления (DESIGN.md §7.6); неустановленные зависимости — раньше пакета,
+// каждая своей транзакцией. Вызывается под блокировкой.
+ExitCode installPackage(const FlanPaths& paths, const std::string& requestedName, InstallReason reason = InstallReason::User);
 
 // Удаление: прослойки пакета, квитанция, затем каталог apps\<name>\ целиком.
 // Вызывается под блокировкой.

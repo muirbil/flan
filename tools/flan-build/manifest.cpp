@@ -11,7 +11,7 @@
 
 namespace {
 
-	const std::set<std::string> TOP_LEVEL_KEYS = { "name", "version", "description", "homepage", "license", "bin", "shortcuts", "persist", "env", "arch" };
+	const std::set<std::string> TOP_LEVEL_KEYS = { "name", "version", "description", "homepage", "license", "bin", "shortcuts", "persist", "env", "depends", "arch" };
 	const std::set<std::string> BIN_KEYS = { "path", "name", "args" };
 	const std::set<std::string> SHORTCUT_KEYS = { "name", "command", "icon" };
 	const std::set<std::string> ARCH_KEYS = { "url", "extract_dir", "sha256", "kind" };
@@ -131,9 +131,28 @@ bool loadManifest(const fs::path& file, bool requireHash, Manifest& out, std::ve
 	readOptionalString(doc, "homepage", ignored, present, where, errors);
 	readOptionalString(doc, "license", ignored, present, where, errors);
 
+	// depends (этап 5, DESIGN.md §7.13): только имена. Есть ли такие пакеты и нет ли цикла — проверяет loadManifests.
+	const auto dependsIt = doc.find("depends");
+	if (dependsIt != doc.end()) {
+		bool valid = dependsIt->is_array() && !dependsIt->empty();
+		for (size_t i = 0; valid && i < dependsIt->size(); i++) {
+			valid = (*dependsIt)[i].is_string();
+			if (valid) {
+				out.dependsList += (*dependsIt)[i].get<std::string>() + "\n";
+			}
+		}
+		if (!valid || !parseDependsList(out.dependsList, out.name, out.depends)) {
+			errors.push_back(where + "'depends' must be an array of 1 to " + std::to_string(MAX_DEPENDS) +
+				" package names, without repeats, the package itself and flan");
+			out.dependsList.clear();
+			out.depends.clear();
+		}
+	}
+	const std::vector<std::string>& depends = out.depends;
+
 	// bin: строка — путь к .exe в пакете; объект (этап 5, DESIGN.md §5.2) — {path, name?, args?}.
+	// Путь "$dir(<зависимость>)\…" — файл в каталоге версии зависимости (тогда пишется bin_specs).
 	// Команды без повторов имён; bin-объект делает список команд полем bin_specs.
-	const std::vector<std::string> depends;							// зависимостей — с шага 6 этапа 5
 	const auto binIt = doc.find("bin");
 	if (binIt == doc.end()) {
 		errors.push_back(where + "'bin' is required");
@@ -182,12 +201,27 @@ bool loadManifest(const fs::path& file, bool requireHash, Manifest& out, std::ve
 				continue;
 			}
 
-			if (!normalizeRelativePath(path, command.path) || commandNameFromBin(command.path).empty()) {
+			std::string dep;
+			std::string rest;
+			const bool inDependency = path.compare(0, 5, "$dir(") == 0;
+			if (inDependency) {
+				// Файл зависимости: в bins не попадает — его нет в архиве этого пакета.
+				std::string normalized;
+				if (!splitDependencyPath(path, dep, rest) || !containsIgnoreCase(depends, dep) ||
+					!normalizeRelativePath(rest, normalized) || commandNameFromBin(normalized).empty()) {
+					errors.push_back(label + "'$dir(<name>)\\<path to an .exe>' needs <name> in 'depends'");
+					continue;
+				}
+				command.path = "$dir(" + toLowerAscii(dep) + ")\\" + normalized;
+				rest = normalized;
+				objects = true;
+			}
+			else if (!normalizeRelativePath(path, command.path) || commandNameFromBin(command.path).empty()) {
 				errors.push_back(label + "not a safe relative path to an .exe");
 				continue;
 			}
 			if (command.name.empty()) {
-				command.name = commandNameFromBin(command.path);
+				command.name = commandNameFromBin(inDependency ? rest : command.path);
 			}
 			if (!isSafeName(command.name) || toLowerAscii(command.name) == "flan") {
 				errors.push_back(label + "'name' must be [A-Za-z0-9._-] and not 'flan'");
@@ -198,7 +232,7 @@ bool loadManifest(const fs::path& file, bool requireHash, Manifest& out, std::ve
 					errors.push_back(label + "duplicate command name '" + command.name + "'");
 				}
 			}
-			if (!containsIgnoreCase(out.bins, command.path)) {
+			if (!inDependency && !containsIgnoreCase(out.bins, command.path)) {
 				out.bins.push_back(command.path);
 				out.binList += (out.binList.empty() ? "" : ";") + command.path;
 			}
@@ -207,7 +241,7 @@ bool loadManifest(const fs::path& file, bool requireHash, Manifest& out, std::ve
 
 		// Окончательное слово — у тех же функций, которыми клиент проверяет запись.
 		std::vector<std::string> parsed;
-		if (errors.size() == binErrorsBefore && !parseBinList(out.binList, parsed)) {
+		if (errors.size() == binErrorsBefore && !(out.binList.empty() && objects) && !parseBinList(out.binList, parsed)) {
 			errors.push_back(where + "'bin' list is rejected by the client validator");
 		}
 		if (objects && errors.size() == binErrorsBefore) {

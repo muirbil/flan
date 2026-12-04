@@ -17,7 +17,9 @@ struct Receipt {
 	std::string installedAt;							// 2026-11-21T12:00:00Z
 	std::vector<std::string> shortcuts;					// имена созданных ярлыков (с этапа 5); пишется, только если есть
 	std::vector<std::string> persist;					// пути persist (с этапа 5); пишется, только если есть
-	std::vector<std::string> commands;					// имена команд, если они заданы bin_specs (с этапа 5); иначе — из bins
+	std::vector<std::string> commands;					// имена команд, если их не вывести из bins: bin_specs или env (с этапа 5)
+	std::vector<std::string> depends;					// зависимости (с этапа 5); пишется, только если есть
+	bool autoInstalled = false;							// auto=1: поставлен как зависимость, а не по просьбе пользователя
 };
 
 // Имена команд пакета: commands, а без них — по одной на элемент bins.

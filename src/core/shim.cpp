@@ -11,7 +11,8 @@
 #include <cstring>
 
 namespace {
-	constexpr uint64_t MAX_SHIM_SIZE = 4096;
+	// Столько же читает сама прослойка (MAX_SHIM_FILE в shim\shim.cpp): args и env с этапа 5 бывают длинными.
+	constexpr uint64_t MAX_SHIM_SIZE = 64 * 1024;
 	const char* BAT_OWNER_PREFIX = "rem package=";
 	const char* TARGET_KEY = "target=";
 	const char* PACKAGE_KEY = "package=";
@@ -87,12 +88,23 @@ std::string formatShimFile(const std::string& target, const std::string& package
 	return formatShimFile(spec);
 }
 
-std::string shimTemplate(const std::string& text, const std::string& name, const std::string& dir) {
+std::string shimTemplate(const std::string& text, const std::string& name, const std::string& dir, const DependencyDirs& deps) {
 	std::string out;
 	for (size_t i = 0; i < text.size(); i++) {
 		if (text.compare(i, 2, "$$") == 0) {
 			out += "$$";
 			i += 1;
+		}
+		else if (text.compare(i, 5, "$dir(") == 0) {
+			// Каталог версии зависимости — из её квитанции (§7.13); при её upgrade .shim переписывается.
+			const size_t close = text.find(')', i);
+			const std::string dep = toLowerAscii(text.substr(i + 5, close - i - 5));
+			std::string depDir;
+			for (const auto& known : deps) {
+				depDir = known.first == dep ? known.second : depDir;
+			}
+			out += "$bin\\..\\apps\\" + dep + "\\" + depDir;
+			i = close;
 		}
 		else if (text.compare(i, 8, "$persist") == 0) {
 			out += "$bin\\..\\persist\\" + name;
@@ -295,7 +307,12 @@ bool writeShim(const FlanPaths& paths, const std::string& command, const ShimSpe
 	bool oldGui = gui;
 	const bool hadShim = readSmallFile(shimFile, oldText) && parseShimFile(oldText, oldTarget, oldPackage, oldGui);
 
-	if (!saveFileAtomically(shimFile, formatShimFile(spec))) {
+	const std::string text = formatShimFile(spec);
+	if (text.size() > MAX_SHIM_SIZE) {
+		error = "the arguments and environment of the command '" + command + "' are too long";
+		return false;
+	}
+	if (!saveFileAtomically(shimFile, text)) {
 		error = "cannot write " + shimFile;
 		return false;
 	}

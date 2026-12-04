@@ -401,6 +401,19 @@ ExitCode uninstallPackage(const FlanPaths& paths, const std::string& requestedNa
 		return ExitCode::NotFound;
 	}
 
+	// Зависимость установленных пакетов не удаляется (§7.13): их команды перестали бы работать.
+	std::vector<std::string> problems;
+	std::string dependents;
+	for (const Receipt& other : listReceipts(paths, problems)) {
+		if (other.name != name && containsIgnoreCase(other.depends, name)) {
+			dependents += (dependents.empty() ? "" : ", ") + other.name;
+		}
+	}
+	if (!dependents.empty()) {
+		con::err << "Error: " << name << " is needed by " << dependents << "; uninstall them first." << con::endl;
+		return ExitCode::Error;
+	}
+
 	if (state == ReceiptState::Corrupt) {
 		con::err << "Warning: the receipt of " << name << " is corrupted (" << error << "); removing the package anyway." << con::endl;
 	}
@@ -449,7 +462,51 @@ ExitCode uninstallPackage(const FlanPaths& paths, const std::string& requestedNa
 	return ExitCode::Ok;
 }
 
-ExitCode installPackage(const FlanPaths& paths, const std::string& requestedName) {
+namespace {
+
+	// Зависимость dep переехала из каталога версии oldDir в newDir (§7.6, после шага 8; §7.13): в .shim пакетов,
+	// которые от неё зависят, путь ..\apps\<dep>\<oldDir> заменяется новым — целиком, до '\', ';', '"', пробела или конца строки.
+	void retargetDependents(const FlanPaths& paths, const std::string& dep, const std::string& oldDir, const std::string& newDir) {
+		const std::string from = "..\\apps\\" + dep + "\\" + oldDir;
+		const std::string to = "..\\apps\\" + dep + "\\" + newDir;
+		std::vector<std::string> problems;
+		for (const Receipt& receipt : listReceipts(paths, problems)) {
+			if (!containsIgnoreCase(receipt.depends, dep)) {
+				continue;
+			}
+			for (const std::string& command : shimsOwnedBy(paths, receipt.name)) {
+				const std::string file = shimFilePath(paths, command);
+				std::vector<uint8_t> bytes;
+				bool tooLarge = false;
+				if (!readWholeFile(file, 64 * 1024, bytes, tooLarge)) {
+					continue;										// .bat этапов 1–2: зависимостей у них не бывает
+				}
+				std::string text(bytes.begin(), bytes.end());
+				bool changed = false;
+				for (size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + 1)) {
+					const size_t end = at + from.size();
+					if (end == text.size() || std::string("\\;\" \r\n").find(text[end]) != std::string::npos) {
+						text.replace(at, from.size(), to);
+						changed = true;
+					}
+				}
+				if (changed && !saveFileAtomically(file, text)) {
+					con::err << "Warning: cannot update " << file << "; run 'flan install " << receipt.name << "' again." << con::endl;
+				}
+			}
+		}
+	}
+}
+
+// chain — пакеты, которые ставятся сейчас и ждут своих зависимостей (§7.13): по ней видны цикл и глубина.
+static ExitCode installChained(const FlanPaths& paths, const std::string& requestedName, InstallReason reason, std::vector<std::string>& chain);
+
+ExitCode installPackage(const FlanPaths& paths, const std::string& requestedName, InstallReason reason) {
+	std::vector<std::string> chain;
+	return installChained(paths, requestedName, reason, chain);
+}
+
+static ExitCode installChained(const FlanPaths& paths, const std::string& requestedName, InstallReason reason, std::vector<std::string>& chain) {
 	// Имена пакетов в индексе — строчные (DESIGN.md §5.2): "RipGrep" — тот же ripgrep.
 	const std::string name = toLowerAscii(requestedName);
 	if (!isSafePackageName(name)) {
@@ -486,6 +543,14 @@ ExitCode installPackage(const FlanPaths& paths, const std::string& requestedName
 	Receipt old;
 	const ReceiptState receiptState = readReceipt(paths, name, old, error);
 	if (receiptState == ReceiptState::Valid && old.sha256 == sha256) {
+		// Явный install пакета, поставленного как зависимость, снимает пометку auto=1 (§7.13).
+		if (reason == InstallReason::User && old.autoInstalled) {
+			old.autoInstalled = false;
+			if (!writeReceipt(paths, old)) {
+				con::err << "Error: cannot write " << receiptPath(paths, name) << "." << con::endl;
+				return ExitCode::Error;
+			}
+		}
 		con::out << label << " is already installed." << con::endl;
 		return ExitCode::Ok;
 	}
@@ -520,6 +585,53 @@ ExitCode installPackage(const FlanPaths& paths, const std::string& requestedName
 			return ExitCode::Error;
 		}
 	}
+
+	// Шаг 1 (с этапа 5): неустановленные зависимости — раньше пакета, каждая своей транзакцией и с auto=1
+	// (§7.6, §7.13). Установленные не трогаются. Рекурсия и даёт топологический порядок.
+	const std::vector<std::string> depends = recordDepends(entry);
+	DependencyDirs depDirs;
+	for (const std::string& dep : depends) {
+		Receipt depReceipt;
+		if (readReceipt(paths, dep, depReceipt, error) != ReceiptState::Valid) {
+			if (containsIgnoreCase(chain, dep)) {
+				std::string cycle;
+				for (const std::string& link : chain) {
+					cycle += link + " -> ";
+				}
+				con::err << "Error: dependency cycle: " << cycle << name << " -> " << dep << "." << con::endl;
+				return ExitCode::Error;
+			}
+			if (chain.size() + 1 >= MAX_DEPENDS_DEPTH) {
+				con::err << "Error: the dependencies of " << name << " go deeper than " << MAX_DEPENDS_DEPTH << " levels." << con::endl;
+				return ExitCode::Error;
+			}
+			con::out << name << " needs " << dep << "; installing it first." << con::endl;
+			chain.push_back(name);
+			const ExitCode code = installChained(paths, dep, InstallReason::Dependency, chain);
+			chain.pop_back();
+			if (code != ExitCode::Ok || readReceipt(paths, dep, depReceipt, error) != ReceiptState::Valid) {
+				con::err << "Error: " << name << " was not installed: its dependency " << dep << " could not be installed." << con::endl;
+				return code != ExitCode::Ok ? code : ExitCode::Error;
+			}
+		}
+		depDirs.emplace_back(dep, depReceipt.dir);
+	}
+
+	// Путь файла команды относительно apps\: файл пакета или $dir(<зависимость>)\… — в её каталоге версии.
+	auto commandFile = [&](const std::string& path, const std::string& versionDir) {
+		std::string dep;
+		std::string rest;
+		if (!splitDependencyPath(path, dep, rest)) {
+			return name + "\\" + versionDir + "\\" + path;
+		}
+		dep = toLowerAscii(dep);
+		for (const auto& known : depDirs) {
+			if (known.first == dep) {
+				return dep + "\\" + known.second + "\\" + rest;
+			}
+		}
+		return std::string();
+	};
 
 	removeStaleLeftovers(paths, name);
 
@@ -594,6 +706,16 @@ ExitCode installPackage(const FlanPaths& paths, const std::string& requestedName
 		}
 	}
 
+	// Шаг 5 (с этапа 5): цели команд в каталогах зависимостей.
+	for (const CommandSpec& command : commands) {
+		const std::string file = commandFile(command.path, std::string());
+		if (command.path[0] == '$' && (file.empty() || !isRegularFile(paths.apps + "\\" + file))) {
+			con::err << "Error: the dependency of " << name << " has no file for the command '" << command.name << "' ("
+				<< command.path << ")." << con::endl;
+			return abort(ExitCode::Integrity);
+		}
+	}
+
 	// Шаг 5 (с этапа 5): persist — в staging, до переименования, чтобы сбой убирал только staging (§7.12).
 	std::vector<std::string> persist;
 	parsePersistList(entry.persist, entry.bins, persist);					// уже проверено при чтении индекса
@@ -617,18 +739,18 @@ ExitCode installPackage(const FlanPaths& paths, const std::string& requestedName
 
 	// Шаг 7: прослойки, затем — команды прежней версии, которых в новой больше нет.
 	std::vector<std::pair<std::string, std::string>> env;
-	parseEnvList(entry.env, std::vector<std::string>(), env);				// уже проверено при чтении индекса
+	parseEnvList(entry.env, depends, env);									// уже проверено при чтении индекса
 	std::vector<std::string> commandList;
 	for (size_t i = 0; i < commands.size(); i++) {
-		// Пути — относительно bin\ (§7.4): перенос FLAN_HOME ничего не ломает.
 		ShimSpec spec;
-		spec.target = "..\\apps\\" + name + "\\" + dir + "\\" + commands[i].path;
+		// Пути — относительно bin\ (§7.4): перенос FLAN_HOME ничего не ломает.
+		spec.target = "..\\apps\\" + commandFile(commands[i].path, dir);
 		spec.package = name;
 		// GUI-программа (бит i в gui_bins, §6.2) — прослойка на GUI-эталоне: не ждёт и не держит консоль.
 		spec.gui = ((entry.guiBins >> i) & 1) != 0;
-		spec.args = shimTemplate(commands[i].args, name, dir);
+		spec.args = shimTemplate(commands[i].args, name, dir, depDirs);
 		for (const auto& variable : env) {
-			spec.env.emplace_back(variable.first, shimTemplate(variable.second, name, dir));
+			spec.env.emplace_back(variable.first, shimTemplate(variable.second, name, dir, depDirs));
 		}
 		if (!writeShim(paths, commands[i].name, spec, error)) {
 			con::err << "Error: " << error << "." << con::endl;
@@ -665,9 +787,13 @@ ExitCode installPackage(const FlanPaths& paths, const std::string& requestedName
 	receipt.installedAt = currentUtcTimestamp();
 	receipt.shortcuts = createdShortcuts;
 	receipt.persist = persist;
-	if (!entry.binSpecs.empty()) {
+	// Команды, которые не вывести из bins (имена из bin_specs) или не восстановить по ним (env), — списком.
+	if (!entry.binSpecs.empty() || !entry.env.empty()) {
 		receipt.commands = commandList;
 	}
+	receipt.depends = depends;
+	// auto=1 (§7.13): новая установка как зависимость; upgrade пометку сохраняет, явный install снимает.
+	receipt.autoInstalled = reason == InstallReason::Dependency || (reason == InstallReason::Upgrade && upgrading && old.autoInstalled);
 
 	if (!writeReceipt(paths, receipt)) {
 		con::err << "Error: cannot write " << receiptPath(paths, name) << "." << con::endl;
@@ -676,6 +802,11 @@ ExitCode installPackage(const FlanPaths& paths, const std::string& requestedName
 
 	// Политика кэша (DESIGN.md §7.6): после фиксации архив не нужен — распакованное в apps\.
 	deleteFile(archive);
+
+	// После шага 8 (с этапа 5): .shim зависящих пакетов — на новый каталог версии, пока старый ещё на месте.
+	if (upgrading && old.dir != dir) {
+		retargetDependents(paths, name, old.dir, dir);
+	}
 
 	// Шаг 9: прежняя версия. Занята запущенной программой — удалится при следующем запуске flan.
 	if (upgrading && old.dir != dir) {

@@ -134,7 +134,9 @@ namespace {
 			for (const std::string& command : receiptCommandNames(receipt)) {
 				commands += (commands.empty() ? "" : ", ") + command;
 			}
-			con::out << "  " << receipt.name << "  " << receipt.version << "  [" << archName(receipt.arch) << "]  " << commands << con::endl;
+			// Поставленный как зависимость (auto=1, §7.13) — с пометкой: его уберёт flan cleanup, когда он станет не нужен.
+			con::out << "  " << receipt.name << "  " << receipt.version << "  [" << archName(receipt.arch) << "]  " << commands
+				<< (receipt.autoInstalled ? "  (dependency)" : "") << con::endl;
 		}
 		return ExitCode::Ok;
 	}

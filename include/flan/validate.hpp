@@ -408,6 +408,7 @@ inline std::string formatLineList(const std::vector<std::string>& items) {
 constexpr size_t MAX_TEMPLATE_LENGTH = 1024;
 constexpr size_t MAX_ENV = 16;
 constexpr size_t MAX_DEPENDS = 8;
+constexpr size_t MAX_DEPENDS_DEPTH = 8;									// длина цепочки «пакет -> зависимость -> …»
 
 inline bool containsIgnoreCase(const std::vector<std::string>& items, const std::string& item) {
 	for (const std::string& existing : items) {
@@ -416,6 +417,25 @@ inline bool containsIgnoreCase(const std::vector<std::string>& items, const std:
 		}
 	}
 	return false;
+}
+
+// Поле depends: "имя\n" на строку — имена пакетов, не сам пакет и не flan, без повторов, до MAX_DEPENDS.
+inline bool parseDependsList(const std::string& field, const std::string& self, std::vector<std::string>& out) {
+	out.clear();
+	if (!field.empty() && field.back() != '\n') {
+		return false;
+	}
+	for (size_t start = 0; start < field.size();) {
+		const size_t end = field.find('\n', start);
+		const std::string name = field.substr(start, end - start);
+		start = end + 1;
+		if (!isSafePackageName(name) || name == self || name == "flan" || containsIgnoreCase(out, name) || out.size() == MAX_DEPENDS) {
+			out.clear();
+			return false;
+		}
+		out.push_back(name);
+	}
+	return true;
 }
 
 // Значение с подстановками: печатный ASCII (без '\t' и '\n'), '$' — только $dir, $persist, $dir(<имя>)

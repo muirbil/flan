@@ -59,6 +59,8 @@ std::string formatReceipt(const Receipt& receipt) {
 		(shortcuts.empty() ? "" : "shortcuts=" + shortcuts + "\n") +
 		(receipt.persist.empty() ? "" : "persist=" + joinList(receipt.persist) + "\n") +
 		(receipt.commands.empty() ? "" : "commands=" + joinList(receipt.commands) + "\n") +
+		(receipt.depends.empty() ? "" : "depends=" + joinList(receipt.depends) + "\n") +
+		(receipt.autoInstalled ? "auto=1\n" : "") +
 		"installed_at=" + receipt.installedAt + "\n";
 }
 
@@ -160,6 +162,19 @@ bool parseReceipt(const std::string& text, Receipt& out, std::string& error) {
 		error = "unsafe persist";
 		return false;
 	}
+
+	// Зависимости и пометка auto=1 (с этапа 5, §7.13).
+	const auto depends = fields.find("depends");
+	if (depends != fields.end() && !splitList(depends->second, MAX_DEPENDS, isSafePackageName, out.depends)) {
+		error = "unsafe depends";
+		return false;
+	}
+	const auto autoInstalled = fields.find("auto");
+	if (autoInstalled != fields.end() && autoInstalled->second != "1") {
+		error = "malformed auto";
+		return false;
+	}
+	out.autoInstalled = autoInstalled != fields.end();
 
 	return true;
 }

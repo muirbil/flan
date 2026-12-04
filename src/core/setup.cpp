@@ -481,7 +481,7 @@ bool refreshShims(const FlanPaths& paths) {
 	size_t converted = 0;
 	std::vector<std::string> problems;
 	for (const Receipt& receipt : listReceipts(paths, problems)) {
-		// Команды из bin_specs (аргументы, env) по квитанции не восстановить — только простые, по bins.
+		// Команды из bin_specs и команды пакета с env (квитанция с commands=) по ней не восстановить — только простые, по bins.
 		if (!receipt.commands.empty()) {
 			continue;
 		}

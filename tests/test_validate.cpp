@@ -128,6 +128,16 @@ void runValidateTests() {
 		check(allRoundTrip, "quoteArgument round-trips through CommandLineToArgvW", failed);
 	}
 
+	beginSuite("depends");
+	{
+		std::vector<std::string> out;
+		check(parseDependsList("", "x", out) && out.empty(), "empty");
+		check(parseDependsList("temurin-jdk\nfd\n", "ghidra", out) && out.size() == 2 && out[1] == "fd", "two names");
+		check(!parseDependsList("ghidra\n", "ghidra", out) && !parseDependsList("flan\n", "x", out) && !parseDependsList("a\nA\n", "x", out) &&
+			!parseDependsList("a\na\n", "x", out) && !parseDependsList("a", "x", out) && !parseDependsList("\n", "x", out) &&
+			!parseDependsList("..\n", "x", out), "self, flan, case, repeats, line ends, bad names");
+	}
+
 	// Версия (с 0.5.0): как isSafeName, но с '+'.
 	beginSuite("isSafeVersion");
 	nameTable("isSafeVersion", isSafeVersion, {

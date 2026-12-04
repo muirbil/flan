@@ -34,6 +34,8 @@ struct Manifest {
 	std::vector<CommandSpec> commands;					// команды; из bin-объектов — тогда пишется bin_specs
 	std::string binSpecList;							// поле bin_specs; пусто — команды по bins
 	std::string envList;								// поле env; пусто — нет
+	std::vector<std::string> depends;					// зависимости (DESIGN.md §7.13)
+	std::string dependsList;							// поле depends; пусто — нет
 	std::vector<ArchTarget> targets;
 	ordered_json document;								// исходный документ: hash вписывает в него хэши
 
@@ -88,6 +90,7 @@ struct BuildEntry {
 	std::string persist;								// поле persist; непустое — CAP_PERSIST
 	std::string binSpecs;								// поле bin_specs; непустое — CAP_BIN_SPEC
 	std::string env;									// поле env; непустое — CAP_ENV
+	std::string depends;								// поле depends; непустое — CAP_DEPENDS
 };
 
 struct SigningKey;

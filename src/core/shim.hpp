@@ -31,9 +31,13 @@ struct ShimSpec {
 std::string formatShimFile(const ShimSpec& spec);
 std::string formatShimFile(const std::string& target, const std::string& package, bool gui = false);
 
+// Каталоги версий установленных зависимостей пакета: имя -> dir из их квитанций (§7.13).
+using DependencyDirs = std::vector<std::pair<std::string, std::string>>;
+
 // Подстановки (DESIGN.md §5.2) -> вид для .shim: $dir -> $bin\..\apps\<name>\<dir>, $persist ->
-// $bin\..\persist\<name>; $$ остаётся $$ (его разворачивает прослойка). text уже проверен isSafeTemplate.
-std::string shimTemplate(const std::string& text, const std::string& name, const std::string& dir);
+// $bin\..\persist\<name>, $dir(<dep>) -> $bin\..\apps\<dep>\<каталог из deps>; $$ остаётся $$ (его
+// разворачивает прослойка). text уже проверен isSafeTemplate.
+std::string shimTemplate(const std::string& text, const std::string& name, const std::string& dir, const DependencyDirs& deps = DependencyDirs());
 bool parseShimFile(const std::string& text, std::string& target, std::string& package);
 bool parseShimFile(const std::string& text, std::string& target, std::string& package, bool& gui);
 

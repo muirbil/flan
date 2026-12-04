@@ -70,6 +70,7 @@ namespace {
 		std::string binSpecs = std::string();
 		std::string env = std::string();
 		uint8_t guiBins = 0;
+		std::string depends = std::string();
 	};
 
 	std::vector<uint8_t> rawIndex(const std::vector<Pkg>& pkgs, uint16_t entrySize = sizeof(IndexEntry)) {
@@ -97,6 +98,7 @@ namespace {
 		e.bin_specs = add(pkgs[i].binSpecs);
 		e.env = add(pkgs[i].env);
 		e.gui_bins = pkgs[i].guiBins;
+		e.depends = add(pkgs[i].depends);
 			e.required_caps = pkgs[i].caps;
 			for (int b = 0; b < 32; b++) e.sha256[b] = (uint8_t)(i * 32 + b);
 			// Запись короче известной (88 байт — индекс этапов 1–4): поля этапа 5 не пишутся.
@@ -473,7 +475,7 @@ void runIndexTests() {
 	mutateSkipped("arch 0 (first entry, order kept)", 0, [](IndexEntry& e) { e.arch = 0; }, "unknown architecture", "fd", 0);
 	mutateSkipped("kind 3 (7z, reserved)", 2, [](IndexEntry& e) { e.kind = KIND_7Z; }, "unknown package kind", "ripgrep", ARCH_X64);
 	mutateSkipped("kind 200", 2, [](IndexEntry& e) { e.kind = 200; }, "unknown package kind", "ripgrep", ARCH_X64);
-	mutateSkipped("unknown capability bit", 2, [](IndexEntry& e) { e.required_caps = CAP_DEPENDS; }, "0x40", "ripgrep", ARCH_X64);
+	mutateSkipped("unknown capability bit", 2, [](IndexEntry& e) { e.required_caps = CAP_7Z; }, "0x80", "ripgrep", ARCH_X64);
 	mutateSkipped("future capability bit", 2, [](IndexEntry& e) { e.required_caps = 0x80000000u; }, "0x80000000", "ripgrep", ARCH_X64);
 	mutateSkipped("gui_bins without CAP_GUI", 2, [](IndexEntry& e) { e.gui_bins = 1; }, "disagree", "ripgrep", ARCH_X64);
 	mutateSkipped("CAP_GUI without gui_bins", 2, [](IndexEntry& e) { e.required_caps = CAP_GUI; }, "disagree", "ripgrep", ARCH_X64);
@@ -498,7 +500,7 @@ void runIndexTests() {
 			v.find("tools", ARCH_X64, r, err) == FindResult::Found && r.guiBins == 2 && r.requiredCaps == CAP_GUI,
 			"CAP_GUI with gui_bins accepted", err);
 	}
-	mutateSkipped("depends without CAP_DEPENDS", 2, [](IndexEntry& e) { e.depends = e.name; }, "fields this flan does not support", "ripgrep", ARCH_X64);
+	mutateSkipped("depends without CAP_DEPENDS", 2, [](IndexEntry& e) { e.depends = e.name; }, "disagree", "ripgrep", ARCH_X64);
 	mutateSkipped("shortcuts without CAP_SHORTCUT", 2, [](IndexEntry& e) { e.shortcuts = e.name; }, "disagree", "ripgrep", ARCH_X64);
 	{
 		// Ярлыки (шаг 3 этапа 5): поле проверяется по командам пакета.
@@ -600,6 +602,49 @@ void runIndexTests() {
 			specPkg(specs, "", CAP_BIN_SPEC | CAP_SHORTCUT, "bin\\a.exe;bin\\b.exe", "A\ta\t\n"), "unsafe shortcuts");
 		skippedSpec("env with an unknown '$'", specPkg("", "A\t$home\n", CAP_ENV), "unsafe env");
 		skippedSpec("env name with '='", specPkg("", "A=B\tv\n", CAP_ENV), "unsafe env");
+	}
+	{
+		// depends (шаг 6 этапа 5): только имена; команды и env могут ссылаться на каталог зависимости.
+		auto depPkg = [](const std::string& depends, const std::string& specs, const std::string& env, uint32_t caps,
+			const std::string& bins = "bin\\a.exe;bin\\b.exe") {
+			auto p = goodPkgs();
+			p[3].depends = depends;
+			p[3].binSpecs = specs;
+			p[3].env = env;
+			p[3].bins = bins;
+			p[3].caps = caps;
+			return rawIndex(p);
+		};
+		IndexView v;
+		std::string err;
+		IndexRecord r;
+		const std::string specs = "a\tbin\\a.exe\t\nb\tbin\\b.exe\t\njava\t$dir(temurin-jdk)\\bin\\java.exe\t-jar \"$dir\\a.jar\"\n";
+		check(v.open(depPkg("temurin-jdk\nfd\n", specs, "JAVA_HOME\t$dir(temurin-jdk)\n", CAP_DEPENDS | CAP_BIN_SPEC | CAP_ENV), err, testTrust()) &&
+			v.validateAll(err) && v.find("tools", ARCH_X64, r, err) == FindResult::Found, "depends with commands and env in a dependency", err);
+		const auto depends = recordDepends(r);
+		const auto commands = recordCommands(r);
+		check(depends.size() == 2 && depends[0] == "temurin-jdk" && commands.size() == 3 && commands[2].path == "$dir(temurin-jdk)\\bin\\java.exe",
+			"recordDepends and recordCommands");
+		check(v.open(depPkg("temurin-jdk\n", "java\t$dir(temurin-jdk)\\bin\\java.exe\t\n", "", CAP_DEPENDS | CAP_BIN_SPEC, ""), err, testTrust()) &&
+			v.validateAll(err), "empty bins: every command runs a dependency's file", err);
+		check(v.open(depPkg("fd\n", "", "", CAP_DEPENDS), err, testTrust()) && v.validateAll(err), "depends alone", err);
+
+		auto skippedDep = [&](const char* label, std::vector<uint8_t> file, const char* reason) {
+			expectSkipped(label, file, reason, "tools", ARCH_X64, false);
+		};
+		skippedDep("CAP_DEPENDS without depends", depPkg("", "", "", CAP_DEPENDS), "disagree");
+		skippedDep("depends on itself", depPkg("tools\n", "", "", CAP_DEPENDS), "unsafe depends");
+		skippedDep("depends on flan", depPkg("flan\n", "", "", CAP_DEPENDS), "unsafe depends");
+		skippedDep("repeated dependency", depPkg("fd\nfd\n", "", "", CAP_DEPENDS), "unsafe depends");
+		skippedDep("uppercase dependency", depPkg("FD\n", "", "", CAP_DEPENDS), "unsafe depends");
+		skippedDep("depends without a newline", depPkg("fd", "", "", CAP_DEPENDS), "unsafe depends");
+		skippedDep("9 dependencies", depPkg("a\nb\nc\nd\ne\nf\ng\nh\ni\n", "", "", CAP_DEPENDS), "unsafe depends");
+		skippedDep("$dir(dep) of a package not in depends", depPkg("fd\n", specs, "", CAP_DEPENDS | CAP_BIN_SPEC), "unsafe bin_specs");
+		skippedDep("env $dir(dep) not in depends", depPkg("fd\n", "", "J\t$dir(temurin-jdk)\n", CAP_DEPENDS | CAP_ENV), "unsafe env");
+		skippedDep("a dependency path without a file", depPkg("fd\n", "a\tbin\\a.exe\t\nb\tbin\\b.exe\t\nx\t$dir(fd)\t\n", "", CAP_DEPENDS | CAP_BIN_SPEC),
+			"unsafe bin_specs");
+		skippedDep("a dependency path with '..'", depPkg("fd\n", "a\tbin\\a.exe\t\nb\tbin\\b.exe\t\nx\t$dir(fd)\\..\\x.exe\t\n", "",
+			CAP_DEPENDS | CAP_BIN_SPEC), "unsafe bin_specs");
 	}
 	{
 		// Пропущенная x64-сборка не мешает найти x86-сборку того же пакета (выбор архитектуры — в install).
