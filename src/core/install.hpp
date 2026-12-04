@@ -21,7 +21,8 @@ ExitCode installPackage(const FlanPaths& paths, const std::string& requestedName
 
 // Удаление: прослойки пакета, квитанция, затем каталог apps\<name>\ целиком.
 // Вызывается под блокировкой.
-ExitCode uninstallPackage(const FlanPaths& paths, const std::string& requestedName);
+// purge — удалить и данные persist\<name>\ (DESIGN.md §7.12), иначе они остаются для повторной установки.
+ExitCode uninstallPackage(const FlanPaths& paths, const std::string& requestedName, bool purge);
 
 // state\pending-delete: каталоги, которые не удалось удалить, потому что программа
 // из них была запущена. Строка — "<name>\<dir>" или "<name>" (весь пакет) относительно apps\.

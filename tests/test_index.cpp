@@ -64,8 +64,9 @@ namespace {
 		std::string name, version, url, extractDir, bins, description;
 		uint32_t archiveSize;
 		uint8_t arch, kind;
-		std::string shortcuts = std::string();			// поле этапа 5
+		std::string shortcuts = std::string();			// поля этапа 5
 		uint32_t caps = 0;
+		std::string persist = std::string();
 	};
 
 	std::vector<uint8_t> rawIndex(const std::vector<Pkg>& pkgs, uint16_t entrySize = sizeof(IndexEntry)) {
@@ -89,6 +90,7 @@ namespace {
 			e.arch = pkgs[i].arch;
 			e.kind = pkgs[i].kind;
 			e.shortcuts = add(pkgs[i].shortcuts);
+			e.persist = add(pkgs[i].persist);
 			e.required_caps = pkgs[i].caps;
 			for (int b = 0; b < 32; b++) e.sha256[b] = (uint8_t)(i * 32 + b);
 			// Запись короче известной (88 байт — индекс этапов 1–4): поля этапа 5 не пишутся.
@@ -519,6 +521,32 @@ void runIndexTests() {
 		skippedTools("shortcut line with two fields", "Tool\ta\n", CAP_SHORTCUT, "unsafe shortcuts");
 		skippedTools("CAP_SHORTCUT without shortcuts", "", CAP_SHORTCUT, "disagree");
 		skippedTools("9 shortcuts", "1\ta\t\n2\ta\t\n3\ta\t\n4\ta\t\n5\ta\t\n6\ta\t\n7\ta\t\n8\ta\t\n9\ta\t\n", CAP_SHORTCUT, "unsafe shortcuts");
+	}
+	{
+		// persist (шаг 4 этапа 5): пути не вложены друг в друга и не задевают файлы команд ("bin\a.exe;bin\b.exe").
+		auto persistPkg = [](const std::string& field, uint32_t caps) {
+			auto p = goodPkgs();
+			p[3].persist = field;
+			p[3].caps = caps;
+			return rawIndex(p);
+		};
+		IndexView v;
+		std::string err;
+		IndexRecord r;
+		check(v.open(persistPkg("config\nbin\\settings.ini\ndata\\cache\n", CAP_PERSIST), err, testTrust()) && v.validateAll(err) &&
+			v.find("tools", ARCH_X64, r, err) == FindResult::Found && r.persist == "config\nbin\\settings.ini\ndata\\cache\n",
+			"persist accepted (a file next to a command is fine)", err);
+		auto skippedPersist = [&](const char* label, const std::string& field, uint32_t caps, const char* reason) {
+			expectSkipped(label, persistPkg(field, caps), reason, "tools", ARCH_X64, false);
+		};
+		skippedPersist("persist of a command's file", "bin\\a.exe\n", CAP_PERSIST, "unsafe persist");
+		skippedPersist("persist of a folder holding a command", "bin\n", CAP_PERSIST, "unsafe persist");
+		skippedPersist("nested persist paths", "data\ndata\\cache\n", CAP_PERSIST, "unsafe persist");
+		skippedPersist("repeated persist path (case)", "Config\nconfig\n", CAP_PERSIST, "unsafe persist");
+		skippedPersist("persist traversal", "..\\x\n", CAP_PERSIST, "unsafe persist");
+		skippedPersist("persist without a newline", "config", CAP_PERSIST, "unsafe persist");
+		skippedPersist("persist without CAP_PERSIST", "config\n", 0, "disagree");
+		skippedPersist("CAP_PERSIST without persist", "", CAP_PERSIST, "disagree");
 	}
 	{
 		// Пропущенная x64-сборка не мешает найти x86-сборку того же пакета (выбор архитектуры — в install).

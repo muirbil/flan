@@ -11,6 +11,7 @@ struct FlanPaths {
 	std::string cache;									// cache\<sha256>.part и cache\<sha256> — архивы по содержимому
 	std::string state;									// state\index.flan, state\pending-delete
 	std::string tmp;									// прочее временное
+	std::string persist;								// persist\<name>\ — данные, переживающие обновления (с этапа 5)
 	std::string lock;
 
 	static FlanPaths under(const std::string& home) {
@@ -21,6 +22,7 @@ struct FlanPaths {
 		paths.cache = home + "\\cache";
 		paths.state = home + "\\state";
 		paths.tmp = home + "\\tmp";
+		paths.persist = home + "\\persist";
 		paths.lock = home + "\\lock";
 		return paths;
 	}

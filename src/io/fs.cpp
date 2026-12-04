@@ -2,10 +2,12 @@
 #define NOMINMAX
 
 #include <windows.h>
+#include <winioctl.h>
 #include <shlobj.h>
 #include <knownfolders.h>
 #include "flan/fs.hpp"
 #include "flan/strings.hpp"
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -495,4 +497,104 @@ bool treeInUse(const std::wstring& dir) {
         }
     }
     return false;
+}
+
+bool sameFileId(const std::string& a, const std::string& b) {
+    auto identify = [](const std::string& path, BY_HANDLE_FILE_INFORMATION& info) {
+        const HANDLE handle = CreateFileW(extendedPath(path).c_str(), FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        if (handle == INVALID_HANDLE_VALUE) {
+            return false;
+        }
+        const bool ok = GetFileInformationByHandle(handle, &info) != 0;
+        CloseHandle(handle);
+        return ok;
+    };
+    BY_HANDLE_FILE_INFORMATION first = {};
+    BY_HANDLE_FILE_INFORMATION second = {};
+    return identify(a, first) && identify(b, second) && first.dwVolumeSerialNumber == second.dwVolumeSerialNumber &&
+        first.nFileIndexHigh == second.nFileIndexHigh && first.nFileIndexLow == second.nFileIndexLow;
+}
+
+bool isReparsePoint(const std::string& path) {
+    const DWORD attributes = GetFileAttributesW(extendedPath(path).c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT);
+}
+
+namespace {
+
+    // REPARSE_DATA_BUFFER для точки подключения (в заголовках пользовательского режима его нет).
+    struct MountPointBuffer {
+        DWORD tag;
+        WORD dataLength;
+        WORD reserved;
+        WORD substituteOffset;
+        WORD substituteLength;
+        WORD printOffset;
+        WORD printLength;
+        // далее — PathBuffer: подставляемое имя и печатное, каждое с '\0'
+    };
+}
+
+bool createJunction(const std::string& link, const std::string& target) {
+    // Цель — абсолютный путь без \\?\: подставляемое имя "\??\C:\…", печатное "C:\…".
+    const std::wstring printName = fullPath(target);
+    if (printName.size() < 3 || printName[1] != L':') {
+        return false;                                   // только локальный том
+    }
+    const std::wstring substituteName = L"\\??\\" + printName;
+
+    const size_t pathBytes = (substituteName.size() + 1 + printName.size() + 1) * sizeof(wchar_t);
+    std::vector<uint8_t> buffer(sizeof(MountPointBuffer) + pathBytes, 0);
+    MountPointBuffer header = {};
+    header.tag = IO_REPARSE_TAG_MOUNT_POINT;
+    header.dataLength = (WORD)(sizeof(MountPointBuffer) - 8 + pathBytes);
+    header.substituteOffset = 0;
+    header.substituteLength = (WORD)(substituteName.size() * sizeof(wchar_t));
+    header.printOffset = (WORD)((substituteName.size() + 1) * sizeof(wchar_t));
+    header.printLength = (WORD)(printName.size() * sizeof(wchar_t));
+    if (buffer.size() > MAXIMUM_REPARSE_DATA_BUFFER_SIZE) {
+        return false;
+    }
+    std::memcpy(buffer.data(), &header, sizeof(header));
+    std::memcpy(buffer.data() + sizeof(header), substituteName.c_str(), substituteName.size() * sizeof(wchar_t));
+    std::memcpy(buffer.data() + sizeof(header) + header.printOffset, printName.c_str(), printName.size() * sizeof(wchar_t));
+
+    const std::wstring linkPath = extendedPath(link);
+    if (!CreateDirectoryW(linkPath.c_str(), NULL)) {
+        return false;
+    }
+    const HANDLE handle = CreateFileW(linkPath.c_str(), GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    DWORD returned = 0;
+    const bool ok = handle != INVALID_HANDLE_VALUE &&
+        DeviceIoControl(handle, FSCTL_SET_REPARSE_POINT, buffer.data(), (DWORD)buffer.size(), NULL, 0, &returned, NULL);
+    if (handle != INVALID_HANDLE_VALUE) {
+        CloseHandle(handle);
+    }
+    if (!ok) {
+        RemoveDirectoryW(linkPath.c_str());
+    }
+    return ok;
+}
+
+bool linksSupported(const std::string& path) {
+    const std::wstring full = fullPath(path);
+    wchar_t volume[MAX_PATH];
+    if (full.size() < 3 || full[1] != L':' || !GetVolumePathNameW(full.c_str(), volume, MAX_PATH) ||
+        GetDriveTypeW(volume) == DRIVE_REMOTE) {
+        return false;
+    }
+    DWORD flags = 0;
+    if (!GetVolumeInformationW(volume, NULL, 0, NULL, NULL, &flags, NULL, 0)) {
+        return false;
+    }
+#ifdef _DEBUG
+    // Debug: FLAN_DEBUG_NO_LINKS=1 — как на FAT32, чтобы проверять откат persist на перенос (§7.12).
+    wchar_t value[4];
+    if (GetEnvironmentVariableW(L"FLAN_DEBUG_NO_LINKS", value, ARRAYSIZE(value)) > 0) {
+        return false;
+    }
+#endif
+    return (flags & FILE_SUPPORTS_REPARSE_POINTS) && (flags & FILE_SUPPORTS_HARD_LINKS);
 }

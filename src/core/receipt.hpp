@@ -16,6 +16,7 @@ struct Receipt {
 	std::vector<std::string> bins;						// канонические пути
 	std::string installedAt;							// 2026-11-21T12:00:00Z
 	std::vector<std::string> shortcuts;					// имена созданных ярлыков (с этапа 5); пишется, только если есть
+	std::vector<std::string> persist;					// пути persist (с этапа 5); пишется, только если есть
 };
 
 std::string formatReceipt(const Receipt& receipt);

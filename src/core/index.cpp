@@ -270,7 +270,10 @@ namespace {
 		if (((entry.required_caps & CAP_SHORTCUT) != 0) != !out.shortcuts.empty()) {
 			return "shortcuts and its capability bit disagree";
 		}
-		if (!out.binSpecs.empty() || !out.persist.empty() || !out.env.empty() || !out.depends.empty()) {
+		if (((entry.required_caps & CAP_PERSIST) != 0) != !out.persist.empty()) {
+			return "persist and its capability bit disagree";
+		}
+		if (!out.binSpecs.empty() || !out.env.empty() || !out.depends.empty()) {
 			return "it uses fields this flan does not support";
 		}
 
@@ -297,6 +300,11 @@ namespace {
 		std::vector<ShortcutSpec> shortcuts;
 		if (!out.shortcuts.empty() && !parseShortcutList(out.shortcuts, commandNames(out.bins), shortcuts)) {
 			return "unsafe shortcuts";
+		}
+		// persist — не пересекается ни с собой, ни с файлами команд (§7.12).
+		std::vector<std::string> persist;
+		if (!parsePersistList(out.persist, out.bins, persist)) {
+			return "unsafe persist";
 		}
 		if (!isSafeDescription(out.description)) {
 			return "unsafe description";

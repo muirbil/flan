@@ -29,6 +29,7 @@ struct Manifest {
 	std::string binList;								// те же пути через ';', как в индексе
 	std::string shortcutList;							// поле shortcuts индекса (DESIGN.md §6.2); пусто — ярлыков нет
 	std::vector<std::string> shortcutIcons;				// иконки ярлыков: обязаны быть в архиве
+	std::string persistList;							// поле persist индекса; пусто — нет
 	std::vector<ArchTarget> targets;
 	ordered_json document;								// исходный документ: hash вписывает в него хэши
 
@@ -80,6 +81,7 @@ struct BuildEntry {
 	uint8_t sha256[32] = {};
 	uint8_t guiBins = 0;								// бит i — команда i — GUI-программа; ставит CAP_GUI
 	std::string shortcuts;								// поле shortcuts; непустое — CAP_SHORTCUT
+	std::string persist;								// поле persist; непустое — CAP_PERSIST
 };
 
 struct SigningKey;

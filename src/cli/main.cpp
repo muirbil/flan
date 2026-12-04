@@ -32,7 +32,7 @@ namespace {
 		con::out << "  list                  available packages" << con::endl;
 		con::out << "  install <package>...  install or update packages" << con::endl;
 		con::out << "  upgrade [package...]  update the given packages, or all that changed (flan itself last)" << con::endl;
-		con::out << "  uninstall <package>... remove packages" << con::endl;
+		con::out << "  uninstall <package>... [--purge]  remove packages (--purge: also their kept data)" << con::endl;
 		con::out << "  installed             installed packages" << con::endl;
 		con::out << "  setup [--remove]      put flan in bin\\ and bin\\ in your PATH (--remove: take it out of PATH)" << con::endl;
 		con::out << "Options: --version, --help" << con::endl;
@@ -182,7 +182,16 @@ int wmain(int argc, wchar_t* argv[]) {
 		return exitWith(ExitCode::Usage);
 	}
 
-	if ((command == "install" || command == "uninstall") && argc < 3) {
+	// uninstall --purge (DESIGN.md §7.12) удаляет и данные persist; у install такого флага нет.
+	bool purge = false;
+	for (size_t i = 2; i < args.size(); i++) {
+		purge = purge || args[i] == "--purge";
+	}
+	if (purge && command != "uninstall") {
+		con::err << "Error: --purge is an option of uninstall only." << con::endl;
+		return exitWith(ExitCode::Usage);
+	}
+	if ((command == "install" || command == "uninstall") && argc < (purge ? 4 : 3)) {
 		con::err << "Error: specify at least one package." << con::endl;
 		con::err << "Usage: flan " << command << " <package>..." << con::endl;
 		return exitWith(ExitCode::Usage);
@@ -259,7 +268,10 @@ int wmain(int argc, wchar_t* argv[]) {
 	if (command == "install" || command == "uninstall") {
 		ExitCode result = ExitCode::Ok;
 		for (size_t i = 2; i < args.size(); i++) {
-			const ExitCode code = command == "install" ? installPackage(paths, args[i]) : uninstallPackage(paths, args[i]);
+			if (args[i] == "--purge") {
+				continue;
+			}
+			const ExitCode code = command == "install" ? installPackage(paths, args[i]) : uninstallPackage(paths, args[i], purge);
 			if (result == ExitCode::Ok && code != ExitCode::Ok) {
 				result = code;
 			}

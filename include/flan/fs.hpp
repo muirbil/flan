@@ -66,4 +66,18 @@ bool removeTreeW(const std::wstring& path);
 // Занят ли хоть один файл в дереве (DESIGN.md §7.6, «Занятость каталога»).
 bool treeInUse(const std::wstring& dir);
 
+// Один ли это файл: сравниваются идентификаторы, а не строки путей (регистр, 8.3, жёсткие ссылки).
+bool sameFileId(const std::string& a, const std::string& b);
+
+// Точка повторного анализа (junction, symlink) ли это — по атрибутам самой записи.
+bool isReparsePoint(const std::string& path);
+
+// Junction (точка подключения каталога) link -> target (DESIGN.md §7.12): создаётся без прав администратора.
+// link не должно существовать; target — существующий локальный каталог.
+bool createJunction(const std::string& link, const std::string& target);
+
+// Можно ли на томе, где лежит path, делать junction и жёсткие ссылки: локальный том с
+// FILE_SUPPORTS_REPARSE_POINTS и FILE_SUPPORTS_HARD_LINKS (NTFS — да, FAT32 и сетевой путь — нет).
+bool linksSupported(const std::string& path);
+
 

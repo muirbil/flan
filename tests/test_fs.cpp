@@ -248,6 +248,26 @@ namespace {
 		check(!removeShim(paths, "lonely", "pkg", error) && pathExists(shimExePath(paths, "lonely")), "removeShim leaves a foreign .exe", error);
 		check(removeShim(paths, "absent", "pkg", error), "removeShim on a missing command");
 
+		// junction и жёсткая ссылка (persist, DESIGN.md §7.12): удаление каталога с ними не трогает цель.
+		{
+			const std::string data = paths.home + "\\persist-data";
+			const std::string app = paths.home + "\\persist-app";
+			createDirectory(data + "\\config");
+			writeText(data + "\\config\\user.txt", "settings");
+			writeText(data + "\\settings.ini", "ini");
+			createDirectory(app);
+			check(linksSupported(paths.home), "links supported on the test volume (NTFS)");
+			check(createJunction(app + "\\config", data + "\\config") && isReparsePoint(app + "\\config") &&
+				isRegularFile(app + "\\config\\user.txt"), "createJunction: the content is visible through the junction");
+			check(!createJunction(app + "\\config", data + "\\config"), "createJunction over an existing name fails");
+			check(CreateHardLinkW(extendedPath(app + "\\settings.ini").c_str(), extendedPath(data + "\\settings.ini").c_str(), NULL) &&
+				sameFileId(app + "\\settings.ini", data + "\\settings.ini") && !sameFileId(app + "\\settings.ini", data + "\\config\\user.txt"),
+				"sameFileId: a hard link is the same file, another file is not");
+			check(removeTree(app) && !pathExists(app) && isRegularFile(data + "\\config\\user.txt") && isRegularFile(data + "\\settings.ini"),
+				"removeTree of a version folder keeps the persist data behind its links");
+			removeTree(data);
+		}
+
 		// tmp\ — перенесённые туда занятые прослойки; чистится целиком.
 		createDirectory(paths.tmp);
 		writeText(paths.tmp + "\\shim-1-2-3.exe", "MZ");

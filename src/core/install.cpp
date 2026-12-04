@@ -3,6 +3,7 @@
 
 #include <windows.h>
 #include "core/install.hpp"
+#include "core/persist.hpp"
 #include "core/receipt.hpp"
 #include "core/shim.hpp"
 #include "core/shortcuts.hpp"
@@ -364,7 +365,7 @@ ExitCode fetchArchive(const FlanPaths& paths, const IndexRecord& entry, const st
 	return ExitCode::Integrity;
 }
 
-ExitCode uninstallPackage(const FlanPaths& paths, const std::string& requestedName) {
+ExitCode uninstallPackage(const FlanPaths& paths, const std::string& requestedName, bool purge) {
 	const std::string name = toLowerAscii(requestedName);
 	if (!isSafePackageName(name)) {
 		con::err << "Error: '" << requestedName << "' is not a valid package name." << con::endl;
@@ -385,7 +386,17 @@ ExitCode uninstallPackage(const FlanPaths& paths, const std::string& requestedNa
 	const std::string appDir = paths.apps + "\\" + name;
 	const std::vector<std::string> commands = shimsOwnedBy(paths, name);
 
+	const std::string data = persistDir(paths, name);
 	if (state == ReceiptState::Missing && !exists(appDir) && commands.empty()) {
+		// Пакета нет, а его данные остались от прежнего uninstall: --purge удаляет и их (§7.12).
+		if (purge && exists(data)) {
+			if (!removeTreeIfUnused(data)) {
+				con::err << "Error: cannot remove " << data << "." << con::endl;
+				return ExitCode::Error;
+			}
+			con::out << "Removed the kept data of " << name << " (" << data << ")." << con::endl;
+			return ExitCode::Ok;
+		}
 		con::err << "Error: package '" << name << "' is not installed." << con::endl;
 		return ExitCode::NotFound;
 	}
@@ -424,6 +435,17 @@ ExitCode uninstallPackage(const FlanPaths& paths, const std::string& requestedNa
 		con::out << " " << receipt.version;
 	}
 	con::out << "." << con::endl;
+
+	// 4. Данные persist (§7.12): остаются, если не просили --purge; повторная установка их подхватит.
+	if (exists(data)) {
+		if (!purge) {
+			con::out << "Kept its data in " << data << "; 'flan uninstall --purge " << name << "' removes it." << con::endl;
+		}
+		else if (!removeTreeIfUnused(data)) {
+			con::err << "Error: cannot remove " << data << " (a file is in use?)." << con::endl;
+			return ExitCode::Error;
+		}
+	}
 	return ExitCode::Ok;
 }
 
@@ -569,6 +591,14 @@ ExitCode installPackage(const FlanPaths& paths, const std::string& requestedName
 		}
 	}
 
+	// Шаг 5 (с этапа 5): persist — в staging, до переименования, чтобы сбой убирал только staging (§7.12).
+	std::vector<std::string> persist;
+	parsePersistList(entry.persist, entry.bins, persist);					// уже проверено при чтении индекса
+	if (!attachPersist(paths, name, persist, staging, upgrading ? appDir + "\\" + old.dir : std::string(), error)) {
+		con::err << "Error: " << error << "." << con::endl;
+		return abort(ExitCode::Error);
+	}
+
 	// Шаг 6.
 	std::string dir;
 	if (!chooseVersionDir(appDir, entry.version, sha256, liveDir, dir, error)) {
@@ -631,6 +661,7 @@ ExitCode installPackage(const FlanPaths& paths, const std::string& requestedName
 	receipt.bins = entry.bins;
 	receipt.installedAt = currentUtcTimestamp();
 	receipt.shortcuts = createdShortcuts;
+	receipt.persist = persist;
 
 	if (!writeReceipt(paths, receipt)) {
 		con::err << "Error: cannot write " << receiptPath(paths, name) << "." << con::endl;

@@ -358,3 +358,47 @@ inline std::string formatShortcutList(const std::vector<ShortcutSpec>& specs) {
 	}
 	return field;
 }
+
+// ----- persist (DESIGN.md §5.2, §6.2, §7.12; с этапа 5) -----
+
+constexpr size_t MAX_PERSIST = 16;
+
+// Поле persist записи индекса: "путь\n" на строку, пути относительно корня приложения. Пути не повторяются
+// и не вложены друг в друга (junction внутри junction), и ни один не совпадает с файлом команды и не содержит
+// его: программа обновлялась бы вместе с настройками.
+inline bool parsePersistList(const std::string& field, const std::vector<std::string>& bins, std::vector<std::string>& out) {
+	out.clear();
+	if (!field.empty() && field.back() != '\n') {
+		return false;
+	}
+	auto within = [](const std::string& path, const std::string& folder) {
+		return path.size() > folder.size() && path[folder.size()] == '\\' &&
+			equalsIgnoreAsciiCase(path.substr(0, folder.size()), folder);
+	};
+	for (size_t start = 0; start < field.size();) {
+		const size_t end = field.find('\n', start);
+		const std::string path = field.substr(start, end - start);
+		start = end + 1;
+		bool ok = isCanonicalRelativePath(path) && out.size() < MAX_PERSIST;
+		for (const std::string& previous : out) {
+			ok = ok && !equalsIgnoreAsciiCase(previous, path) && !within(previous, path) && !within(path, previous);
+		}
+		for (const std::string& bin : bins) {
+			ok = ok && !equalsIgnoreAsciiCase(bin, path) && !within(bin, path);
+		}
+		if (!ok) {
+			out.clear();
+			return false;
+		}
+		out.push_back(path);
+	}
+	return true;
+}
+
+inline std::string formatLineList(const std::vector<std::string>& items) {
+	std::string field;
+	for (const std::string& item : items) {
+		field += item + "\n";
+	}
+	return field;
+}

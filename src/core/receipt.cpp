@@ -15,20 +15,40 @@ namespace {
 	constexpr uint64_t MAX_RECEIPT_SIZE = 64 * 1024;
 
 	constexpr size_t MAX_TIMESTAMP_LENGTH = 32;
+
+	std::string joinList(const std::vector<std::string>& items) {
+		std::string list;
+		for (const std::string& item : items) {
+			list += (list.empty() ? "" : ";") + item;
+		}
+		return list;
+	}
+
+	// Список через ';' (с этапа 5: shortcuts, persist): каждый элемент проходит check, их не больше limit.
+	bool splitList(const std::string& list, size_t limit, bool (*check)(const std::string&), std::vector<std::string>& out) {
+		out.clear();
+		for (size_t from = 0; from <= list.size();) {
+			size_t to = list.find(';', from);
+			if (to == std::string::npos) {
+				to = list.size();
+			}
+			const std::string item = list.substr(from, to - from);
+			if (!check(item) || out.size() == limit) {
+				out.clear();
+				return false;
+			}
+			out.push_back(item);
+			from = to + 1;
+		}
+		return true;
+	}
 }
 
 std::string formatReceipt(const Receipt& receipt) {
-	std::string bins;
-	for (const std::string& bin : receipt.bins) {
-		bins += (bins.empty() ? "" : ";") + bin;
-	}
-
+	const std::string bins = joinList(receipt.bins);
 	const char* arch = archName(receipt.arch);
 
-	std::string shortcuts;
-	for (const std::string& name : receipt.shortcuts) {
-		shortcuts += (shortcuts.empty() ? "" : ";") + name;
-	}
+	const std::string shortcuts = joinList(receipt.shortcuts);
 
 	return "name=" + receipt.name + "\n" +
 		"version=" + receipt.version + "\n" +
@@ -37,6 +57,7 @@ std::string formatReceipt(const Receipt& receipt) {
 		"sha256=" + receipt.sha256 + "\n" +
 		"bins=" + bins + "\n" +
 		(shortcuts.empty() ? "" : "shortcuts=" + shortcuts + "\n") +
+		(receipt.persist.empty() ? "" : "persist=" + joinList(receipt.persist) + "\n") +
 		"installed_at=" + receipt.installedAt + "\n";
 }
 
@@ -121,25 +142,16 @@ bool parseReceipt(const std::string& text, Receipt& out, std::string& error) {
 		return false;
 	}
 
-	// Ярлыки (с этапа 5): имена через ';' — по ним uninstall удаляет только свои ярлыки.
+	// Ярлыки и persist (с этапа 5): через ';'. По ярлыкам uninstall удаляет только свои.
 	const auto shortcuts = fields.find("shortcuts");
-	if (shortcuts != fields.end()) {
-		size_t from = 0;
-		const std::string& list = shortcuts->second;
-		while (from <= list.size()) {
-			size_t to = list.find(';', from);
-			if (to == std::string::npos) {
-				to = list.size();
-			}
-			const std::string name = list.substr(from, to - from);
-			if (!isSafeShortcutName(name) || out.shortcuts.size() == MAX_SHORTCUTS) {
-				error = "unsafe shortcuts";
-				out.shortcuts.clear();
-				return false;
-			}
-			out.shortcuts.push_back(name);
-			from = to + 1;
-		}
+	if (shortcuts != fields.end() && !splitList(shortcuts->second, MAX_SHORTCUTS, isSafeShortcutName, out.shortcuts)) {
+		error = "unsafe shortcuts";
+		return false;
+	}
+	const auto persist = fields.find("persist");
+	if (persist != fields.end() && !splitList(persist->second, MAX_PERSIST, isCanonicalRelativePath, out.persist)) {
+		error = "unsafe persist";
+		return false;
 	}
 
 	return true;

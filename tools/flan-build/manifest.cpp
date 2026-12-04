@@ -11,7 +11,7 @@
 
 namespace {
 
-	const std::set<std::string> TOP_LEVEL_KEYS = { "name", "version", "description", "homepage", "license", "bin", "shortcuts", "arch" };
+	const std::set<std::string> TOP_LEVEL_KEYS = { "name", "version", "description", "homepage", "license", "bin", "shortcuts", "persist", "arch" };
 	const std::set<std::string> SHORTCUT_KEYS = { "name", "command", "icon" };
 	const std::set<std::string> ARCH_KEYS = { "url", "extract_dir", "sha256", "kind" };
 
@@ -235,6 +235,25 @@ bool loadManifest(const fs::path& file, bool requireHash, Manifest& out, std::ve
 			if (errors.size() == shortcutErrorsBefore && !parseShortcutList(out.shortcutList, commands, parsed)) {
 				errors.push_back(where + "'shortcuts' are rejected by the client validator (duplicate names?)");
 			}
+		}
+	}
+
+	// persist (этап 5, DESIGN.md §5.2, §7.12): пути, которые переживают обновление.
+	const auto persistIt = doc.find("persist");
+	if (persistIt != doc.end()) {
+		std::vector<std::string> items;
+		bool valid = persistIt->is_array() && !persistIt->empty() && persistIt->size() <= MAX_PERSIST;
+		for (size_t i = 0; valid && i < persistIt->size(); i++) {
+			std::string canonical;
+			valid = (*persistIt)[i].is_string() && normalizeRelativePath((*persistIt)[i].get<std::string>(), canonical);
+			items.push_back(canonical);
+		}
+		std::vector<std::string> parsed;
+		out.persistList = formatLineList(items);
+		if (!valid || !parsePersistList(out.persistList, out.bins, parsed)) {
+			errors.push_back(where + "'persist' must be 1 to " + std::to_string(MAX_PERSIST) + " safe relative paths, " +
+				"not repeated, not nested, and not a command's file or a folder holding one");
+			out.persistList.clear();
 		}
 	}
 

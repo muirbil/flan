@@ -92,6 +92,11 @@ void runReceiptTests() {
 		check(parseReceipt(formatReceipt(r), parsed, error) && parsed.shortcuts == r.shortcuts, "shortcuts round trip", error);
 		expectCorrupt("shortcut name with ':'", formatReceipt(sampleReceipt()) + "shortcuts=a:b\n");
 		expectCorrupt("empty shortcut name", formatReceipt(sampleReceipt()) + "shortcuts=a;;b\n");
+
+		Receipt withPersist = sampleReceipt();
+		withPersist.persist = { "config", "data\\settings.ini" };
+		check(parseReceipt(formatReceipt(withPersist), parsed, error) && parsed.persist == withPersist.persist, "persist round trip", error);
+		expectCorrupt("persist traversal", formatReceipt(sampleReceipt()) + "persist=..\\x\n");
 	}
 	{
 		std::string crlf;

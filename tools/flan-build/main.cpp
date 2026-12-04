@@ -661,6 +661,7 @@ namespace {
 				fromHex(target.sha256, entry.sha256, sizeof(entry.sha256));
 				entry.guiBins = guiBins;
 				entry.shortcuts = manifest.shortcutList;
+				entry.persist = manifest.persistList;
 				entries.push_back(entry);
 			}
 		}

@@ -329,24 +329,6 @@ namespace {
 
 	// ----- Копия себя в bin\flan.exe (§7.8, «Копия себя»; тот же приём, что в §7.9) -----
 
-	// Один ли это файл: сравниваются идентификаторы, а не строки путей (регистр, 8.3, жёсткие ссылки).
-	bool sameFile(const std::string& a, const std::string& b) {
-		auto identify = [](const std::string& path, BY_HANDLE_FILE_INFORMATION& info) {
-			const HANDLE handle = CreateFileW(extendedPath(path).c_str(), FILE_READ_ATTRIBUTES,
-				FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
-			if (handle == INVALID_HANDLE_VALUE) {
-				return false;
-			}
-			const bool ok = GetFileInformationByHandle(handle, &info) != 0;
-			CloseHandle(handle);
-			return ok;
-		};
-		BY_HANDLE_FILE_INFORMATION first = {};
-		BY_HANDLE_FILE_INFORMATION second = {};
-		return identify(a, first) && identify(b, second) && first.dwVolumeSerialNumber == second.dwVolumeSerialNumber &&
-			first.nFileIndexHigh == second.nFileIndexHigh && first.nFileIndexLow == second.nFileIndexLow;
-	}
-
 	bool installSelf(const FlanPaths& paths) {
 		std::wstring self(32768, L'\0');
 		const DWORD length = GetModuleFileNameW(NULL, &self[0], (DWORD)self.size());
@@ -357,7 +339,7 @@ namespace {
 		}
 
 		const std::string target = paths.bin + "\\flan.exe";
-		if (sameFile(selfPath, target)) {
+		if (sameFileId(selfPath, target)) {
 			con::out << target << " is this flan.exe already." << con::endl;
 			return true;
 		}
@@ -477,7 +459,7 @@ bool refreshShims(const FlanPaths& paths) {
 		const bool gui = guiFlags[i] == '1';
 		const std::string reference = shimReferencePath(paths, gui);
 		const std::string exe = shimExePath(paths, commands[i]);
-		if (pathExists(exe) && (sameFile(exe, reference) || sameContent(exe, bytes[gui]))) {
+		if (pathExists(exe) && (sameFileId(exe, reference) || sameContent(exe, bytes[gui]))) {
 			continue;
 		}
 

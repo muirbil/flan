@@ -187,6 +187,7 @@
     <ClCompile Include="src\core\setup.cpp" />
     <ClCompile Include="src\core\shim.cpp" />
     <ClCompile Include="src\core\shortcuts.cpp" />
+    <ClCompile Include="src\core\persist.cpp" />
     <ClCompile Include="src\core\sync.cpp" />
     <ClCompile Include="src\core\upgrade.cpp" />
     <ClCompile Include="src\crypto\sha256.cpp" />
@@ -223,6 +224,7 @@
     <ClInclude Include="include\flan\signature.hpp" />
     <ClInclude Include="include\flan\pe.hpp" />
     <ClInclude Include="src\core\shortcuts.hpp" />
+    <ClInclude Include="src\core\persist.hpp" />
     <ClInclude Include="include\flan\version.h" />
     <ClInclude Include="include\flan\strings.hpp" />
     <ClInclude Include="include\flan\validate.hpp" />

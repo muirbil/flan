@@ -50,6 +50,24 @@ void runValidateTests() {
 	check(isSafeShortcutName(std::string(MAX_SHORTCUT_NAME_LENGTH, 'a')) && !isSafeShortcutName(std::string(MAX_SHORTCUT_NAME_LENGTH + 1, 'a')),
 		"shortcut name length limit");
 
+	// persist (этап 5): не вложены, не задевают файлы команд.
+	beginSuite("parsePersistList");
+	{
+		const std::vector<std::string> bins = { "Throne.exe", "bin\\helper.exe" };
+		std::vector<std::string> out;
+		check(parsePersistList("config\nThrone.ini\nbin\\data\n", bins, out) && out.size() == 3, "valid list", std::to_string(out.size()));
+		check(parsePersistList("", bins, out) && out.empty(), "empty field");
+		check(!parsePersistList("throne.exe\n", bins, out), "a command's file (case-insensitive)");
+		check(!parsePersistList("BIN\n", bins, out), "a folder holding a command");
+		check(!parsePersistList("config\nconfig\\x\n", bins, out) && !parsePersistList("config\\x\nconfig\n", bins, out), "nested, either order");
+		check(parsePersistList("config\nconfig2\n", bins, out), "a common prefix is not nesting");
+		check(!parsePersistList("a\n\nb\n", bins, out), "empty line");
+		check(!parsePersistList("C:\\x\n", bins, out), "absolute path");
+		std::string seventeen;
+		for (int i = 0; i < 17; i++) seventeen += "p" + std::to_string(i) + "\n";
+		check(!parsePersistList(seventeen, bins, out), "17 paths");
+	}
+
 	// Версия (с 0.5.0): как isSafeName, но с '+'.
 	beginSuite("isSafeVersion");
 	nameTable("isSafeVersion", isSafeVersion, {
