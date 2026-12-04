@@ -5,6 +5,7 @@
 #include <vector>
 #include "flan/format.hpp"
 #include "flan/keys.hpp"
+#include "flan/validate.hpp"
 
 // Каким ключам верить при открытии индекса (DESIGN.md §6.1, шаги 2–3).
 struct IndexTrust {
@@ -49,6 +50,9 @@ struct IndexRecord {
 	// и значения»): значение, которое его проверки не пропускают. Такую запись нельзя ставить.
 	std::string skipped;
 };
+
+// Команды проверенной записи (DESIGN.md §6.2): из bin_specs, а без них — по одной на элемент bins.
+std::vector<CommandSpec> recordCommands(const IndexRecord& record);
 
 // Порядок записей в индексе: имя побайтово, при равных именах — числовой arch.
 // Генератор сортирует, а клиент проверяет порядок одной и той же функцией.

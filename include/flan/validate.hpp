@@ -402,3 +402,200 @@ inline std::string formatLineList(const std::vector<std::string>& items) {
 	}
 	return field;
 }
+
+// ----- Команды и env (DESIGN.md §5.2, §6.2, §7.4, §7.13; с этапа 5) -----
+
+constexpr size_t MAX_TEMPLATE_LENGTH = 1024;
+constexpr size_t MAX_ENV = 16;
+constexpr size_t MAX_DEPENDS = 8;
+
+inline bool containsIgnoreCase(const std::vector<std::string>& items, const std::string& item) {
+	for (const std::string& existing : items) {
+		if (equalsIgnoreAsciiCase(existing, item)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// Значение с подстановками: печатный ASCII (без '\t' и '\n'), '$' — только $dir, $persist, $dir(<имя>)
+// с именем из depends и $$ (сам знак). %VAR% не трогается: его раскрывает прослойка при запуске.
+inline bool isSafeTemplate(const std::string& text, const std::vector<std::string>& depends) {
+	if (text.size() > MAX_TEMPLATE_LENGTH) {
+		return false;
+	}
+	for (size_t i = 0; i < text.size(); i++) {
+		if (text[i] < 0x20 || text[i] > 0x7E) {
+			return false;
+		}
+		if (text[i] != '$') {
+			continue;
+		}
+		if (text.compare(i, 2, "$$") == 0) {
+			i += 1;
+		}
+		else if (text.compare(i, 8, "$persist") == 0) {
+			i += 7;
+		}
+		else if (text.compare(i, 5, "$dir(") == 0) {
+			const size_t close = text.find(')', i);
+			if (close == std::string::npos || !containsIgnoreCase(depends, text.substr(i + 5, close - i - 5))) {
+				return false;
+			}
+			i = close;
+		}
+		else if (text.compare(i, 4, "$dir") == 0) {
+			i += 3;
+		}
+		else {
+			return false;
+		}
+	}
+	return true;
+}
+
+// Команда пакета (bin_specs): имя, путь (файл пакета из bins или $dir(<зависимость>)\…) и фиксированные
+// аргументы — уже экранированная командная строка с подстановками.
+struct CommandSpec {
+	std::string name;
+	std::string path;
+	std::string args;
+};
+
+// Цель команды в каталоге зависимости: "$dir(<имя>)\<канонический путь>". dep — имя зависимости.
+inline bool splitDependencyPath(const std::string& path, std::string& dep, std::string& rest) {
+	const size_t close = path.find(')');
+	if (path.compare(0, 5, "$dir(") != 0 || close == std::string::npos || close + 1 >= path.size() || path[close + 1] != '\\') {
+		return false;
+	}
+	dep = path.substr(5, close - 5);
+	rest = path.substr(close + 2);
+	return isCanonicalRelativePath(rest);
+}
+
+// Поле bin_specs: "команда\tпуть\tаргументы\n". Имена команд по правилам isSafeName, не "flan", без повторов;
+// путь — элемент bins (каждый элемент bins нужен хоть одной команде) или файл зависимости из depends;
+// у файла — расширение команды (.exe; с CAP_SCRIPT — и .bat, .cmd: scripts).
+inline bool parseCommandSpecs(const std::string& field, const std::vector<std::string>& bins, const std::vector<std::string>& depends,
+	bool scripts, std::vector<CommandSpec>& out) {
+	out.clear();
+	if (field.empty() || field.back() != '\n') {
+		return false;
+	}
+	std::vector<bool> used(bins.size(), false);
+	for (size_t start = 0; start < field.size();) {
+		const size_t end = field.find('\n', start);
+		const size_t tab1 = field.find('\t', start);
+		const size_t tab2 = tab1 < end ? field.find('\t', tab1 + 1) : std::string::npos;
+		if (tab2 >= end || field.find('\t', tab2 + 1) < end || out.size() == MAX_BINS) {
+			out.clear();
+			return false;
+		}
+		out.emplace_back();
+		CommandSpec& spec = out.back();
+		spec.name.assign(field, start, tab1 - start);
+		spec.path.assign(field, tab1 + 1, tab2 - tab1 - 1);
+		spec.args.assign(field, tab2 + 1, end - tab2 - 1);
+		start = end + 1;
+
+		const std::string file = spec.path.substr(spec.path.find_last_of('\\') + 1);
+		const std::string extension = file.size() > 4 ? toLowerAscii(file.substr(file.size() - 4)) : std::string();
+		bool ok = isSafeName(spec.name) && toLowerAscii(spec.name) != "flan" && isSafeTemplate(spec.args, depends) &&
+			(extension == ".exe" || (scripts && (extension == ".bat" || extension == ".cmd")));
+		for (size_t i = 0; i + 1 < out.size(); i++) {
+			ok = ok && !equalsIgnoreAsciiCase(out[i].name, spec.name);
+		}
+		std::string dep;
+		std::string rest;
+		bool known = splitDependencyPath(spec.path, dep, rest) && containsIgnoreCase(depends, dep);
+		for (size_t i = 0; i < bins.size(); i++) {
+			if (bins[i] == spec.path) {
+				known = true;
+				used[i] = true;
+			}
+		}
+		if (!ok || !known) {
+			out.clear();
+			return false;
+		}
+	}
+	for (const bool isUsed : used) {
+		if (!isUsed) {
+			out.clear();
+			return false;
+		}
+	}
+	return true;
+}
+
+// Команды пакета: из bin_specs, а без них — по одной на элемент bins (имя — имя файла без .exe).
+inline std::vector<CommandSpec> commandsFromBins(const std::vector<std::string>& bins) {
+	std::vector<CommandSpec> commands;
+	for (const std::string& bin : bins) {
+		commands.push_back(CommandSpec{ commandNameFromBin(bin), bin, std::string() });
+	}
+	return commands;
+}
+
+inline bool isSafeEnvName(const std::string& name) {
+	if (name.empty() || name.size() > MAX_NAME_LENGTH || (name[0] >= '0' && name[0] <= '9')) {
+		return false;
+	}
+	for (const char c : name) {
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// Поле env: "ИМЯ\tзначение\n". Имена — [A-Za-z_][A-Za-z0-9_]*, без повторов (в Windows регистр не важен).
+inline bool parseEnvList(const std::string& field, const std::vector<std::string>& depends,
+	std::vector<std::pair<std::string, std::string>>& out) {
+	out.clear();
+	if (!field.empty() && field.back() != '\n') {
+		return false;
+	}
+	for (size_t start = 0; start < field.size();) {
+		const size_t end = field.find('\n', start);
+		const size_t tab = field.find('\t', start);
+		if (tab >= end || field.find('\t', tab + 1) < end || out.size() == MAX_ENV) {
+			out.clear();
+			return false;
+		}
+		std::string name = field.substr(start, tab - start);
+		std::string value = field.substr(tab + 1, end - tab - 1);
+		start = end + 1;
+		bool ok = isSafeEnvName(name) && isSafeTemplate(value, depends);
+		for (const auto& previous : out) {
+			ok = ok && !equalsIgnoreAsciiCase(previous.first, name);
+		}
+		if (!ok) {
+			out.clear();
+			return false;
+		}
+		out.emplace_back(std::move(name), std::move(value));
+	}
+	return true;
+}
+
+// Аргумент для командной строки по правилам CommandLineToArgvW (flan-build: args команд). В кавычках —
+// если есть пробел, табуляция, кавычка или '$' (подстановка может принести пробелы); '\' перед кавычкой удваиваются.
+inline std::string quoteArgument(const std::string& arg) {
+	if (!arg.empty() && arg.find_first_of(" \t\"$") == std::string::npos) {
+		return arg;
+	}
+	std::string out = "\"";
+	size_t backslashes = 0;
+	for (const char c : arg) {
+		if (c == '\\') {
+			backslashes++;
+			continue;
+		}
+		out.append(c == '"' ? backslashes * 2 + 1 : backslashes, '\\');
+		backslashes = 0;
+		out += c;
+	}
+	out.append(backslashes * 2, '\\');
+	return out + "\"";
+}

@@ -66,6 +66,27 @@ namespace {
 			return argc > 2 ? std::atoi(argv[2]) : 0;
 		}
 
+		// --print-env <имя>...: командная строка и значения переменных окружения (сквозная проверка
+		// args= и env= в .shim, этап 5). Неизвестные имена печатаются как (unset).
+		if (mode == "--print-env") {
+			auto utf8 = [](const wchar_t* text) {
+				const int size = WideCharToMultiByte(CP_UTF8, 0, text, -1, NULL, 0, NULL, NULL);
+				std::string out(size > 0 ? size - 1 : 0, '\0');
+				if (size > 1) {
+					WideCharToMultiByte(CP_UTF8, 0, text, -1, &out[0], size, NULL, NULL);
+				}
+				return out;
+			};
+			std::printf("cmdline: %s\n", utf8(GetCommandLineW()).c_str());
+			for (int i = 2; i < argc; i++) {
+				const std::wstring name(argv[i], argv[i] + std::strlen(argv[i]));
+				std::vector<wchar_t> value(32768);
+				const DWORD got = GetEnvironmentVariableW(name.c_str(), value.data(), (DWORD)value.size());
+				std::printf("env %s=%s\n", argv[i], got == 0 ? "(unset)" : utf8(value.data()).c_str());
+			}
+			return 0;
+		}
+
 		// --wait-ctrl: ждать Ctrl+C до 15 с.
 		if (mode == "--wait-ctrl") {
 			SetConsoleCtrlHandler(onCtrl, TRUE);

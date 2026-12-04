@@ -136,12 +136,13 @@ namespace {
 		return size >= 4 && lstrcmpiW(path + size - 4, L".exe") == 0;
 	}
 
-	// Значение target= из содержимого .shim (UTF-8, строки через LF или CRLF, BOM допустим).
-	wchar_t* parseTarget(const char* text, DWORD size) {
-		DWORD pos = 0;
-		if (size >= 3 && (unsigned char)text[0] == 0xEF && (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF) {
+	// Значение следующей строки key= в содержимом .shim (UTF-8, строки через LF или CRLF, BOM допустим),
+	// начиная с pos; pos сдвигается за найденную строку. NULL — строки больше нет или она не UTF-8.
+	wchar_t* nextValue(const char* text, DWORD size, const char* key, DWORD& pos) {
+		if (pos == 0 && size >= 3 && (unsigned char)text[0] == 0xEF && (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF) {
 			pos = 3;
 		}
+		const DWORD keyLength = (DWORD)lstrlenA(key);
 
 		while (pos < size) {
 			DWORD end = pos;
@@ -152,29 +153,94 @@ namespace {
 			if (lineEnd > pos && text[lineEnd - 1] == '\r') {
 				lineEnd--;
 			}
+			const DWORD start = pos;
+			pos = end + 1;
 
-			const char key[] = "target=";
-			const DWORD keyLength = sizeof(key) - 1;
-			bool match = lineEnd - pos > keyLength;
+			bool match = lineEnd - start > keyLength;
 			for (DWORD k = 0; match && k < keyLength; k++) {
-				match = text[pos + k] == key[k];
+				match = text[start + k] == key[k];
 			}
 			if (match) {
-				const int bytes = (int)(lineEnd - pos - keyLength);
-				const int chars = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text + pos + keyLength, bytes, NULL, 0);
-				if (chars <= 0) {
-					return NULL;
-				}
-				wchar_t* value = static_cast<wchar_t*>(allocate(((SIZE_T)chars + 1) * sizeof(wchar_t)));
+				const int bytes = (int)(lineEnd - start - keyLength);
+				const int chars = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text + start + keyLength, bytes, NULL, 0);
+				wchar_t* value = chars > 0 ? static_cast<wchar_t*>(allocate(((SIZE_T)chars + 1) * sizeof(wchar_t))) : NULL;
 				if (value == NULL ||
-					MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text + pos + keyLength, bytes, value, chars) != chars) {
+					MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text + start + keyLength, bytes, value, chars) != chars) {
 					return NULL;
 				}
 				return value;
 			}
-			pos = end + 1;
 		}
 		return NULL;
+	}
+
+	bool startsWithW(const wchar_t* text, const wchar_t* prefix) {
+		while (*prefix != L'\0') {
+			if (*text++ != *prefix++) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	// Подстановки .shim (DESIGN.md §7.4): $bin — каталог прослойки, $$ — знак '$'; затем %VAR% через
+	// ExpandEnvironmentStringsW. normalize (значения env) — элемент (через ';'), начинавшийся с $bin,
+	// проходит GetFullPathNameW: программа видит путь без "..".
+	wchar_t* expandValue(const wchar_t* value, const wchar_t* binDir, bool normalize) {
+		const int binLength = length(binDir);
+		int tokens = 1;
+		for (const wchar_t* p = value; *p != L'\0'; p++) {
+			tokens += *p == L'$' ? 1 : 0;
+		}
+		const SIZE_T size = (SIZE_T)length(value) + (SIZE_T)tokens * (binLength + MAX_PATH) + 1;
+		wchar_t* out = static_cast<wchar_t*>(allocate(size * sizeof(wchar_t)));
+		wchar_t* element = static_cast<wchar_t*>(allocate(size * sizeof(wchar_t)));
+		if (out == NULL || element == NULL) {
+			fail(L"out of memory", NULL, 0);
+		}
+
+		int written = 0;
+		const wchar_t* p = value;
+		while (true) {
+			// Один элемент — до ';' (у args разделителей нет: весь текст — один элемент).
+			const bool path = normalize && startsWithW(p, L"$bin");
+			int used = 0;
+			while (*p != L'\0' && !(normalize && *p == L';')) {
+				if (startsWithW(p, L"$bin")) {
+					lstrcpyW(element + used, binDir);
+					used += binLength;
+					p += 4;
+				}
+				else {
+					element[used++] = *p;
+					p += startsWithW(p, L"$$") ? 2 : 1;
+				}
+			}
+			element[used] = L'\0';
+			if (path) {
+				const DWORD full = GetFullPathNameW(element, (DWORD)(size - written), out + written, NULL);
+				if (full == 0 || full >= size - written) {
+					fail(L"bad path in env", element, GetLastError());
+				}
+				written += (int)full;
+			}
+			else {
+				lstrcpyW(out + written, element);
+				written += used;
+			}
+			if (*p != L';') {
+				break;
+			}
+			out[written++] = *p++;
+		}
+		out[written] = L'\0';
+
+		const DWORD needed = ExpandEnvironmentStringsW(out, NULL, 0);
+		wchar_t* expanded = needed > 0 ? static_cast<wchar_t*>(allocate((SIZE_T)needed * sizeof(wchar_t))) : NULL;
+		if (expanded == NULL || ExpandEnvironmentStringsW(out, expanded, needed) == 0) {
+			return out;
+		}
+		return expanded;
 	}
 }
 
@@ -209,10 +275,45 @@ extern "C" void ShimMain() {
 	}
 	CloseHandle(file);
 
-	const wchar_t* target = parseTarget(text, textSize);
+	DWORD position = 0;
+	const wchar_t* target = nextValue(text, textSize, "target=", position);
 	if (target == NULL) {
 		fail(L"no valid target= line in", shimFile, 0);
 	}
+
+	// Каталог прослойки — для $bin в args= и env= (с этапа 5).
+	wchar_t* binDir = static_cast<wchar_t*>(allocate(((SIZE_T)selfLength + 1) * sizeof(wchar_t)));
+	if (binDir == NULL) {
+		fail(L"out of memory", NULL, 0);
+	}
+	lstrcpyW(binDir, self);
+	for (int i = (int)selfLength; i > 0; i--) {
+		if (binDir[i - 1] == L'\\') {
+			binDir[i - 1] = L'\0';
+			break;
+		}
+	}
+
+	// Переменные процесса (env=ИМЯ=значение): прослойка ставит их себе, ребёнок наследует.
+	position = 0;
+	for (wchar_t* line = nextValue(text, textSize, "env=", position); line != NULL; line = nextValue(text, textSize, "env=", position)) {
+		wchar_t* equals = line;
+		while (*equals != L'\0' && *equals != L'=') {
+			equals++;
+		}
+		if (*equals != L'=' || equals == line) {
+			fail(L"bad env= line in", shimFile, 0);
+		}
+		*equals = L'\0';
+		if (!SetEnvironmentVariableW(line, expandValue(equals + 1, binDir, true))) {
+			fail(L"cannot set", line, GetLastError());
+		}
+	}
+
+	// Фиксированные аргументы (args=): перед аргументами пользователя.
+	position = 0;
+	const wchar_t* argsLine = nextValue(text, textSize, "args=", position);
+	const wchar_t* args = argsLine != NULL ? expandValue(argsLine, binDir, false) : L"";
 
 	// 2. Полный путь программы: target относителен каталогу самой прослойки (bin\), поэтому
 	//    перенос FLAN_HOME ничего не ломает. Абсолютный target тоже допустим.
@@ -242,14 +343,21 @@ extern "C" void ShimMain() {
 	// 3. Командная строка: "<программа>" + хвост своей строки после argv[0], как есть.
 	const wchar_t* tail = shimSkipArgv0(GetCommandLineW());
 	const int tailLength = length(tail);
-	wchar_t* commandLine = static_cast<wchar_t*>(allocate(((SIZE_T)programLength + tailLength + 3) * sizeof(wchar_t)));
+	const int argsLength = length(args);
+	wchar_t* commandLine = static_cast<wchar_t*>(allocate(((SIZE_T)programLength + argsLength + tailLength + 4) * sizeof(wchar_t)));
 	if (commandLine == NULL) {
 		fail(L"out of memory", NULL, 0);
 	}
 	commandLine[0] = L'"';
 	lstrcpyW(commandLine + 1, program);
 	commandLine[programLength + 1] = L'"';
-	lstrcpyW(commandLine + programLength + 2, tail);
+	int at = (int)programLength + 2;
+	if (argsLength > 0) {
+		commandLine[at++] = L' ';
+		lstrcpyW(commandLine + at, args);
+		at += argsLength;
+	}
+	lstrcpyW(commandLine + at, tail);
 
 	// 4. Задание: ребёнок умирает вместе с прослойкой; его собственные потомки в задание не входят.
 	//    В GUI-режиме задания нет: прослойка выходит сразу, и программа умерла бы вместе с ней.

@@ -17,8 +17,23 @@ enum class ShimOwner {
 	Foreign,											// файл есть, но создан не flan (или повреждён)
 };
 
-// gui — команда запускает GUI-программу (с этапа 5): строка kind=gui, прослойка — ссылка на GUI-эталон.
+// Содержимое .shim (DESIGN.md §7.4). С этапа 5: gui — строка kind=gui, прослойка — ссылка на GUI-эталон;
+// args — фиксированные аргументы (уже экранированные), env — переменные процесса. В args и env пути
+// записаны относительно bin\ через $bin (shimTemplate), $$ — знак '$'.
+struct ShimSpec {
+	std::string target;
+	std::string package;
+	bool gui = false;
+	std::string args;
+	std::vector<std::pair<std::string, std::string>> env;
+};
+
+std::string formatShimFile(const ShimSpec& spec);
 std::string formatShimFile(const std::string& target, const std::string& package, bool gui = false);
+
+// Подстановки (DESIGN.md §5.2) -> вид для .shim: $dir -> $bin\..\apps\<name>\<dir>, $persist ->
+// $bin\..\persist\<name>; $$ остаётся $$ (его разворачивает прослойка). text уже проверен isSafeTemplate.
+std::string shimTemplate(const std::string& text, const std::string& name, const std::string& dir);
 bool parseShimFile(const std::string& text, std::string& target, std::string& package);
 bool parseShimFile(const std::string& text, std::string& target, std::string& package, bool& gui);
 
@@ -39,8 +54,7 @@ ShimOwner readShimOwner(const FlanPaths& paths, const std::string& command, std:
 // target — путь программы относительно bin\. Сначала атомарно пишется .shim, потом ссылка:
 // оборвалось между ними — .shim без .exe остаётся нашим, а не чужим. Своя .bat удаляется.
 // gui — ссылка на GUI-эталон; сменился тип команды при обновлении — ссылка перевешивается.
-bool writeShim(const FlanPaths& paths, const std::string& command, const std::string& target,
-	const std::string& package, bool gui, std::string& error);
+bool writeShim(const FlanPaths& paths, const std::string& command, const ShimSpec& spec, std::string& error);
 
 // Удаляет прослойку пакета package: .exe (занятый работающей программой — переносит в tmp\), затем .shim
 // и свою .bat. .shim удаляется после .exe: пока .exe на месте, команда остаётся нашей. Команду другого

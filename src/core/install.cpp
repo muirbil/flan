@@ -496,9 +496,12 @@ ExitCode installPackage(const FlanPaths& paths, const std::string& requestedName
 	const bool upgrading = receiptState == ReceiptState::Valid;
 	const std::string liveDir = upgrading ? old.dir : std::string();
 
+	// Команды пакета: из bin_specs, а без них — по файлам bins (DESIGN.md §6.2).
+	const std::vector<CommandSpec> commands = recordCommands(entry);
+
 	// Конфликт прослоек проверяется до загрузки: чужую команду не перезаписываем никогда.
-	for (const std::string& bin : entry.bins) {
-		const std::string command = commandNameFromBin(bin);
+	for (const CommandSpec& spec : commands) {
+		const std::string& command = spec.name;
 		std::string owner;
 		const ShimOwner shim = readShimOwner(paths, command, owner);
 
@@ -613,27 +616,30 @@ ExitCode installPackage(const FlanPaths& paths, const std::string& requestedName
 	}
 
 	// Шаг 7: прослойки, затем — команды прежней версии, которых в новой больше нет.
-	for (size_t i = 0; i < entry.bins.size(); i++) {
-		const std::string& bin = entry.bins[i];
-		const std::string command = commandNameFromBin(bin);
-		// Путь — относительно bin\ (§7.4): перенос FLAN_HOME ничего не ломает.
-		const std::string target = "..\\apps\\" + name + "\\" + dir + "\\" + bin;
+	std::vector<std::pair<std::string, std::string>> env;
+	parseEnvList(entry.env, std::vector<std::string>(), env);				// уже проверено при чтении индекса
+	std::vector<std::string> commandList;
+	for (size_t i = 0; i < commands.size(); i++) {
+		// Пути — относительно bin\ (§7.4): перенос FLAN_HOME ничего не ломает.
+		ShimSpec spec;
+		spec.target = "..\\apps\\" + name + "\\" + dir + "\\" + commands[i].path;
+		spec.package = name;
 		// GUI-программа (бит i в gui_bins, §6.2) — прослойка на GUI-эталоне: не ждёт и не держит консоль.
-		const bool gui = ((entry.guiBins >> i) & 1) != 0;
-		if (!writeShim(paths, command, target, name, gui, error)) {
+		spec.gui = ((entry.guiBins >> i) & 1) != 0;
+		spec.args = shimTemplate(commands[i].args, name, dir);
+		for (const auto& variable : env) {
+			spec.env.emplace_back(variable.first, shimTemplate(variable.second, name, dir));
+		}
+		if (!writeShim(paths, commands[i].name, spec, error)) {
 			con::err << "Error: " << error << "." << con::endl;
 			return ExitCode::Error;
 		}
+		commandList.push_back(commands[i].name);
 	}
 
 	if (upgrading) {
-		for (const std::string& oldBin : old.bins) {
-			const std::string command = commandNameFromBin(oldBin);
-
-			bool kept = false;
-			for (const std::string& bin : entry.bins) {
-				kept = kept || toLowerAscii(commandNameFromBin(bin)) == toLowerAscii(command);
-			}
+		for (const std::string& command : receiptCommandNames(old)) {
+			const bool kept = containsIgnoreCase(commandList, command);
 
 			std::string owner;
 			std::string shimError;
@@ -645,11 +651,8 @@ ExitCode installPackage(const FlanPaths& paths, const std::string& requestedName
 	}
 
 	// Шаг 7 (с этапа 5): ярлыки в меню «Пуск» (§7.11). Не вышло — предупреждение, установка продолжается.
-	std::vector<ShortcutSpec> shortcuts;
-	parseShortcutList(entry.shortcuts, commandNames(entry.bins), shortcuts);		// уже проверено при чтении индекса
 	std::vector<std::string> createdShortcuts;
-	applyShortcuts(paths, name, shortcuts, versionDir, entry.bins, entry.description,
-		upgrading ? old.shortcuts : std::vector<std::string>(), createdShortcuts);
+	applyShortcuts(paths, entry, versionDir, upgrading ? old.shortcuts : std::vector<std::string>(), createdShortcuts);
 
 	// Шаг 8: квитанция — точка фиксации.
 	Receipt receipt;
@@ -662,6 +665,9 @@ ExitCode installPackage(const FlanPaths& paths, const std::string& requestedName
 	receipt.installedAt = currentUtcTimestamp();
 	receipt.shortcuts = createdShortcuts;
 	receipt.persist = persist;
+	if (!entry.binSpecs.empty()) {
+		receipt.commands = commandList;
+	}
 
 	if (!writeReceipt(paths, receipt)) {
 		con::err << "Error: cannot write " << receiptPath(paths, name) << "." << con::endl;
@@ -680,12 +686,12 @@ ExitCode installPackage(const FlanPaths& paths, const std::string& requestedName
 		}
 	}
 
-	std::string commands;
-	for (const std::string& bin : entry.bins) {
-		commands += (commands.empty() ? "" : ", ") + commandNameFromBin(bin);
+	std::string shown;
+	for (const std::string& command : commandList) {
+		shown += (shown.empty() ? "" : ", ") + command;
 	}
 
 	con::out << (upgrading ? "Updated " : "Installed ") << label << " to " << versionDir << "." << con::endl;
-	con::out << "Commands: " << commands << " (in " << paths.bin << ")" << con::endl;
+	con::out << "Commands: " << shown << " (in " << paths.bin << ")" << con::endl;
 	return ExitCode::Ok;
 }

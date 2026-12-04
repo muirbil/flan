@@ -108,7 +108,7 @@ constexpr uint32_t CAP_DEPENDS = 0x40;
 constexpr uint32_t CAP_7Z = 0x80;
 
 // Что умеет этот клиент. Запись с другими битами пропускается.
-constexpr uint32_t KNOWN_CAPS = CAP_GUI | CAP_SHORTCUT | CAP_PERSIST;
+constexpr uint32_t KNOWN_CAPS = CAP_GUI | CAP_BIN_SPEC | CAP_SHORTCUT | CAP_PERSIST | CAP_ENV;
 
 // Потолки из DESIGN.md §6.1 и §5.3.
 constexpr uint64_t MAX_INDEX_FILE_SIZE = 8ull * 1024 * 1024;

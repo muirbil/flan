@@ -428,15 +428,18 @@ namespace {
 
 			// Пакет flan и зарезервированная команда flan (DESIGN.md §5.3) — те же правила, что в клиенте.
 			bool claimsFlan = false;
-			for (const std::string& bin : manifest.bins) {
-				claimsFlan = claimsFlan || toLowerAscii(commandNameFromBin(bin)) == "flan";
+			for (const CommandSpec& command : manifest.commands) {
+				claimsFlan = claimsFlan || toLowerAscii(command.name) == "flan";
 			}
 			if (manifest.name == "flan") {
 				bool allExe = !manifest.targets.empty();
 				for (const ArchTarget& target : manifest.targets) {
 					allExe = allExe && target.kind == KIND_EXE;
 				}
-				if (manifest.bins.size() != 1 || manifest.bins[0] != "flan.exe" || !allExe) {
+				// Самообновление работает в любом клиенте с 0.5.0: у записи flan нет новых возможностей (§6.2).
+				const bool plain = manifest.binSpecList.empty() && manifest.envList.empty() && manifest.shortcutList.empty() &&
+					manifest.persistList.empty();
+				if (manifest.bins.size() != 1 || manifest.bins[0] != "flan.exe" || !allExe || !plain) {
 					errors.push_back(file.filename().string() + ": the flan package must be a single flan.exe with kind exe for every arch");
 					continue;
 				}
@@ -659,7 +662,17 @@ namespace {
 				entry.arch = target.arch;
 				entry.kind = target.kind;
 				fromHex(target.sha256, entry.sha256, sizeof(entry.sha256));
-				entry.guiBins = guiBins;
+				// gui_bins — по номерам команд: с bin_specs они не совпадают с номерами файлов bins.
+				entry.guiBins = 0;
+				for (size_t c = 0; c < manifest.commands.size(); c++) {
+					for (size_t f = 0; f < manifest.bins.size(); f++) {
+						if (manifest.commands[c].path == manifest.bins[f] && ((guiBins >> f) & 1)) {
+							entry.guiBins = (uint8_t)(entry.guiBins | (1u << c));
+						}
+					}
+				}
+				entry.binSpecs = manifest.binSpecList;
+				entry.env = manifest.envList;
 				entry.shortcuts = manifest.shortcutList;
 				entry.persist = manifest.persistList;
 				entries.push_back(entry);

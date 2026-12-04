@@ -58,6 +58,7 @@ std::string formatReceipt(const Receipt& receipt) {
 		"bins=" + bins + "\n" +
 		(shortcuts.empty() ? "" : "shortcuts=" + shortcuts + "\n") +
 		(receipt.persist.empty() ? "" : "persist=" + joinList(receipt.persist) + "\n") +
+		(receipt.commands.empty() ? "" : "commands=" + joinList(receipt.commands) + "\n") +
 		"installed_at=" + receipt.installedAt + "\n";
 }
 
@@ -132,7 +133,13 @@ bool parseReceipt(const std::string& text, Receipt& out, std::string& error) {
 	}
 	out.sha256 = toHex(sha256, sizeof(sha256));
 
-	if (!parseBinList(fields["bins"], out.bins)) {
+	// Команды из bin_specs (с этапа 5): bins тогда может быть пустым — все команды запускают файлы зависимостей.
+	const auto commands = fields.find("commands");
+	if (commands != fields.end() && !splitList(commands->second, MAX_BINS, isSafeName, out.commands)) {
+		error = "unsafe commands";
+		return false;
+	}
+	if (!(fields["bins"].empty() && !out.commands.empty()) && !parseBinList(fields["bins"], out.bins)) {
 		error = "unsafe bins";
 		return false;
 	}
@@ -234,4 +241,8 @@ std::string currentUtcTimestamp() {
 	char text[MAX_TIMESTAMP_LENGTH];
 	std::strftime(text, sizeof(text), "%Y-%m-%dT%H:%M:%SZ", &utc);
 	return text;
+}
+
+std::vector<std::string> receiptCommandNames(const Receipt& receipt) {
+	return receipt.commands.empty() ? commandNames(receipt.bins) : receipt.commands;
 }

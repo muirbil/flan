@@ -131,8 +131,8 @@ namespace {
 		con::out << "Installed packages:" << con::endl;
 		for (const Receipt& receipt : receipts) {
 			std::string commands;
-			for (const std::string& bin : receipt.bins) {
-				commands += (commands.empty() ? "" : ", ") + commandNameFromBin(bin);
+			for (const std::string& command : receiptCommandNames(receipt)) {
+				commands += (commands.empty() ? "" : ", ") + command;
 			}
 			con::out << "  " << receipt.name << "  " << receipt.version << "  [" << archName(receipt.arch) << "]  " << commands << con::endl;
 		}

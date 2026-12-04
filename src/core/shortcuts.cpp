@@ -147,10 +147,18 @@ namespace {
 	}
 }
 
-void applyShortcuts(const FlanPaths& paths, const std::string& package, const std::vector<ShortcutSpec>& specs,
-	const std::string& appDir, const std::vector<std::string>& bins, const std::string& description,
+void applyShortcuts(const FlanPaths& paths, const IndexRecord& entry, const std::string& appDir,
 	const std::vector<std::string>& previous, std::vector<std::string>& created) {
 	created.clear();
+	const std::string& package = entry.name;
+	const std::vector<CommandSpec> commands = recordCommands(entry);
+	std::vector<std::string> names;
+	for (const CommandSpec& command : commands) {
+		names.push_back(command.name);
+	}
+	std::vector<ShortcutSpec> specs;
+	parseShortcutList(entry.shortcuts, names, specs);						// уже проверено при чтении индекса
+
 	std::wstring folder;
 	if (!shortcutFolder(folder)) {
 		if (!specs.empty()) {
@@ -168,12 +176,13 @@ void applyShortcuts(const FlanPaths& paths, const std::string& package, const st
 		CreateDirectoryW(folder.c_str(), NULL);
 	}
 	for (const ShortcutSpec& spec : specs) {
-		// Файл программы команды: куда указывает ярлык, решает клиент (§7.11) — для .exe это сам файл
-		// в каталоге версии; при upgrade ярлык переписывается.
-		std::string bin;
-		for (const std::string& candidate : bins) {
-			if (toLowerAscii(commandNameFromBin(candidate)) == spec.command) {
-				bin = candidate;
+		// Куда указывает ярлык, решает клиент (§7.11): команда — .exe в пакете — на сам файл в каталоге версии
+		// (при upgrade ярлык переписывается); скрипт, файл зависимости, постоянные аргументы или env пакета —
+		// на прослойку команды в bin\: только она запускает команду так, как из консоли.
+		const CommandSpec* command = nullptr;
+		for (const CommandSpec& candidate : commands) {
+			if (toLowerAscii(candidate.name) == spec.command) {
+				command = &candidate;
 			}
 		}
 		const std::wstring lnk = folder + L"\\" + s2ws(spec.name) + L".lnk";
@@ -184,10 +193,16 @@ void applyShortcuts(const FlanPaths& paths, const std::string& package, const st
 				<< "; left as is." << con::endl;
 			continue;
 		}
-		const std::wstring target = s2ws(appDir + "\\" + bin);
-		const std::wstring workDir = target.substr(0, target.find_last_of(L'\\'));
-		const std::wstring icon = spec.icon.empty() ? std::wstring() : s2ws(appDir + "\\" + spec.icon);
-		if (bin.empty() || !writeShortcut(lnk, target, workDir, icon, s2ws(description))) {
+		const bool packageExe = command != nullptr && command->path[0] != '$' &&
+			toLowerAscii(command->path.substr(command->path.size() - 4)) == ".exe";
+		const bool direct = packageExe && command->args.empty() && entry.env.empty();
+		const std::wstring target = command == nullptr ? std::wstring()
+			: s2ws(direct ? appDir + "\\" + command->path : paths.bin + "\\" + command->name + ".exe");
+		const std::wstring workDir = direct ? target.substr(0, target.find_last_of(L'\\')) : s2ws(appDir);
+		// Через прослойку иконка по умолчанию — всё равно из файла программы.
+		const std::wstring icon = !spec.icon.empty() ? s2ws(appDir + "\\" + spec.icon)
+			: packageExe && !direct ? s2ws(appDir + "\\" + command->path) : std::wstring();
+		if (command == nullptr || !writeShortcut(lnk, target, workDir, icon, s2ws(entry.description))) {
 			con::err << "Warning: cannot create the shortcut '" << spec.name << "'." << con::endl;
 			continue;
 		}
@@ -244,11 +259,8 @@ void refreshShortcuts(const FlanPaths& paths) {
 			toHex(entry.sha256, sizeof(entry.sha256)) != receipt.sha256) {
 			continue;
 		}
-		std::vector<ShortcutSpec> specs;
-		parseShortcutList(entry.shortcuts, commandNames(entry.bins), specs);
 		std::vector<std::string> created;
-		applyShortcuts(paths, receipt.name, specs, paths.apps + "\\" + receipt.name + "\\" + receipt.dir, entry.bins,
-			entry.description, receipt.shortcuts, created);
+		applyShortcuts(paths, entry, paths.apps + "\\" + receipt.name + "\\" + receipt.dir, receipt.shortcuts, created);
 		if (created != receipt.shortcuts) {
 			receipt.shortcuts = created;
 			writeReceipt(paths, receipt);

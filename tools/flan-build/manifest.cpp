@@ -11,7 +11,8 @@
 
 namespace {
 
-	const std::set<std::string> TOP_LEVEL_KEYS = { "name", "version", "description", "homepage", "license", "bin", "shortcuts", "persist", "arch" };
+	const std::set<std::string> TOP_LEVEL_KEYS = { "name", "version", "description", "homepage", "license", "bin", "shortcuts", "persist", "env", "arch" };
+	const std::set<std::string> BIN_KEYS = { "path", "name", "args" };
 	const std::set<std::string> SHORTCUT_KEYS = { "name", "command", "icon" };
 	const std::set<std::string> ARCH_KEYS = { "url", "extract_dir", "sha256", "kind" };
 
@@ -130,53 +131,113 @@ bool loadManifest(const fs::path& file, bool requireHash, Manifest& out, std::ve
 	readOptionalString(doc, "homepage", ignored, present, where, errors);
 	readOptionalString(doc, "license", ignored, present, where, errors);
 
-	// bin: канонические пути, .exe, без повторов имён команд.
+	// bin: строка — путь к .exe в пакете; объект (этап 5, DESIGN.md §5.2) — {path, name?, args?}.
+	// Команды без повторов имён; bin-объект делает список команд полем bin_specs.
+	const std::vector<std::string> depends;							// зависимостей — с шага 6 этапа 5
 	const auto binIt = doc.find("bin");
 	if (binIt == doc.end()) {
 		errors.push_back(where + "'bin' is required");
 	}
 	else if (!binIt->is_array() || binIt->empty() || binIt->size() > MAX_BINS) {
-		errors.push_back(where + "'bin' must be an array of 1 to " + std::to_string(MAX_BINS) + " paths");
+		errors.push_back(where + "'bin' must be an array of 1 to " + std::to_string(MAX_BINS) + " paths or objects");
 	}
 	else {
 		const size_t binErrorsBefore = errors.size();
-		std::set<std::string> commands;
+		bool objects = false;
 		for (size_t i = 0; i < binIt->size(); i++) {
 			const std::string label = where + "bin[" + std::to_string(i) + "]: ";
 			const ordered_json& item = (*binIt)[i];
-			if (!item.is_string()) {
-				errors.push_back(label + "must be a string");
+			CommandSpec command;
+			std::string path;
+			if (item.is_string()) {
+				path = item.get<std::string>();
+			}
+			else if (item.is_object()) {
+				objects = true;
+				for (auto field = item.begin(); field != item.end(); ++field) {
+					if (BIN_KEYS.count(field.key()) == 0) {
+						errors.push_back(label + "unknown field '" + field.key() + "'");
+					}
+				}
+				if (!readRequiredString(item, "path", path, label, errors)) {
+					continue;
+				}
+				readOptionalString(item, "name", command.name, present, label, errors);
+				const auto args = item.find("args");
+				if (args != item.end()) {
+					bool valid = args->is_array();
+					for (size_t a = 0; valid && a < args->size(); a++) {
+						valid = (*args)[a].is_string() && isSafeTemplate((*args)[a].get<std::string>(), depends);
+						if (valid) {
+							command.args += (command.args.empty() ? "" : " ") + quoteArgument((*args)[a].get<std::string>());
+						}
+					}
+					if (!valid || !isSafeTemplate(command.args, depends)) {
+						errors.push_back(label + "'args' must be an array of printable strings; '$' only as $dir, $persist, $$");
+					}
+				}
+			}
+			else {
+				errors.push_back(label + "must be a path or an object");
 				continue;
 			}
 
-			std::string canonical;
-			if (!normalizeRelativePath(item.get<std::string>(), canonical)) {
-				errors.push_back(label + "not a safe relative path");
+			if (!normalizeRelativePath(path, command.path) || commandNameFromBin(command.path).empty()) {
+				errors.push_back(label + "not a safe relative path to an .exe");
 				continue;
 			}
-
-			const std::string command = toLowerAscii(commandNameFromBin(canonical));
-			if (command.empty()) {
-				errors.push_back(label + "must end with .exe");
+			if (command.name.empty()) {
+				command.name = commandNameFromBin(command.path);
+			}
+			if (!isSafeName(command.name) || toLowerAscii(command.name) == "flan") {
+				errors.push_back(label + "'name' must be [A-Za-z0-9._-] and not 'flan'");
 				continue;
 			}
-
-			if (!commands.insert(command).second) {
-				errors.push_back(label + "duplicate command name '" + command + "'");
-				continue;
+			for (const CommandSpec& previous : out.commands) {
+				if (equalsIgnoreAsciiCase(previous.name, command.name)) {
+					errors.push_back(label + "duplicate command name '" + command.name + "'");
+				}
 			}
-
-			out.bins.push_back(canonical);
-			out.binList += (out.binList.empty() ? "" : ";") + canonical;
+			if (!containsIgnoreCase(out.bins, command.path)) {
+				out.bins.push_back(command.path);
+				out.binList += (out.binList.empty() ? "" : ";") + command.path;
+			}
+			out.commands.push_back(command);
 		}
 
-		// Окончательное слово — у той же функции, которой список проверяет клиент.
+		// Окончательное слово — у тех же функций, которыми клиент проверяет запись.
 		std::vector<std::string> parsed;
 		if (errors.size() == binErrorsBefore && !parseBinList(out.binList, parsed)) {
 			errors.push_back(where + "'bin' list is rejected by the client validator");
 		}
+		if (objects && errors.size() == binErrorsBefore) {
+			for (const CommandSpec& command : out.commands) {
+				out.binSpecList += command.name + "\t" + command.path + "\t" + command.args + "\n";
+			}
+			std::vector<CommandSpec> specs;
+			if (!parseCommandSpecs(out.binSpecList, out.bins, depends, false, specs)) {
+				errors.push_back(where + "'bin' objects are rejected by the client validator");
+			}
+		}
 	}
 
+	// env (этап 5, DESIGN.md §5.2, §7.13): переменные только для процессов этого пакета.
+	const auto envIt = doc.find("env");
+	if (envIt != doc.end()) {
+		bool valid = envIt->is_object() && !envIt->empty() && envIt->size() <= MAX_ENV;
+		for (auto variable = envIt->begin(); valid && variable != envIt->end(); ++variable) {
+			valid = variable->is_string();
+			if (valid) {
+				out.envList += variable.key() + "\t" + variable->get<std::string>() + "\n";
+			}
+		}
+		std::vector<std::pair<std::string, std::string>> parsed;
+		if (!valid || !parseEnvList(out.envList, depends, parsed)) {
+			errors.push_back(where + "'env' must be an object of 1 to " + std::to_string(MAX_ENV) +
+				" NAME: \"value\" pairs ([A-Za-z_][A-Za-z0-9_]*, printable values, '$' only as $dir, $persist, $$)");
+			out.envList.clear();
+		}
+	}
 	// shortcuts (этап 5, DESIGN.md §5.2, §7.11): ярлыки на команды этого пакета.
 	const auto shortcutsIt = doc.find("shortcuts");
 	if (shortcutsIt != doc.end()) {
@@ -206,8 +267,8 @@ bool loadManifest(const fs::path& file, bool requireHash, Manifest& out, std::ve
 				if (readRequiredString(item, "command", spec.command, label, errors)) {
 					spec.command = toLowerAscii(spec.command);
 					bool known = false;
-					for (const std::string& bin : out.bins) {
-						known = known || toLowerAscii(commandNameFromBin(bin)) == spec.command;
+					for (const CommandSpec& command : out.commands) {
+						known = known || toLowerAscii(command.name) == spec.command;
 					}
 					if (!known) {
 						errors.push_back(label + "'command' must be one of this package's commands");
@@ -227,8 +288,8 @@ bool loadManifest(const fs::path& file, bool requireHash, Manifest& out, std::ve
 
 			// Окончательное слово — у той же функции, которой поле проверяет клиент.
 			std::vector<std::string> commands;
-			for (const std::string& bin : out.bins) {
-				commands.push_back(commandNameFromBin(bin));
+			for (const CommandSpec& command : out.commands) {
+				commands.push_back(command.name);
 			}
 			std::vector<ShortcutSpec> parsed;
 			out.shortcutList = formatShortcutList(specs);

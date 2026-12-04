@@ -67,6 +67,9 @@ namespace {
 		std::string shortcuts = std::string();			// поля этапа 5
 		uint32_t caps = 0;
 		std::string persist = std::string();
+		std::string binSpecs = std::string();
+		std::string env = std::string();
+		uint8_t guiBins = 0;
 	};
 
 	std::vector<uint8_t> rawIndex(const std::vector<Pkg>& pkgs, uint16_t entrySize = sizeof(IndexEntry)) {
@@ -91,6 +94,9 @@ namespace {
 			e.kind = pkgs[i].kind;
 			e.shortcuts = add(pkgs[i].shortcuts);
 			e.persist = add(pkgs[i].persist);
+		e.bin_specs = add(pkgs[i].binSpecs);
+		e.env = add(pkgs[i].env);
+		e.gui_bins = pkgs[i].guiBins;
 			e.required_caps = pkgs[i].caps;
 			for (int b = 0; b < 32; b++) e.sha256[b] = (uint8_t)(i * 32 + b);
 			// Запись короче известной (88 байт — индекс этапов 1–4): поля этапа 5 не пишутся.
@@ -467,7 +473,7 @@ void runIndexTests() {
 	mutateSkipped("arch 0 (first entry, order kept)", 0, [](IndexEntry& e) { e.arch = 0; }, "unknown architecture", "fd", 0);
 	mutateSkipped("kind 3 (7z, reserved)", 2, [](IndexEntry& e) { e.kind = KIND_7Z; }, "unknown package kind", "ripgrep", ARCH_X64);
 	mutateSkipped("kind 200", 2, [](IndexEntry& e) { e.kind = 200; }, "unknown package kind", "ripgrep", ARCH_X64);
-	mutateSkipped("unknown capability bit", 2, [](IndexEntry& e) { e.required_caps = CAP_ENV; }, "0x20", "ripgrep", ARCH_X64);
+	mutateSkipped("unknown capability bit", 2, [](IndexEntry& e) { e.required_caps = CAP_DEPENDS; }, "0x40", "ripgrep", ARCH_X64);
 	mutateSkipped("future capability bit", 2, [](IndexEntry& e) { e.required_caps = 0x80000000u; }, "0x80000000", "ripgrep", ARCH_X64);
 	mutateSkipped("gui_bins without CAP_GUI", 2, [](IndexEntry& e) { e.gui_bins = 1; }, "disagree", "ripgrep", ARCH_X64);
 	mutateSkipped("CAP_GUI without gui_bins", 2, [](IndexEntry& e) { e.required_caps = CAP_GUI; }, "disagree", "ripgrep", ARCH_X64);
@@ -547,6 +553,53 @@ void runIndexTests() {
 		skippedPersist("persist without a newline", "config", CAP_PERSIST, "unsafe persist");
 		skippedPersist("persist without CAP_PERSIST", "config\n", 0, "disagree");
 		skippedPersist("CAP_PERSIST without persist", "", CAP_PERSIST, "disagree");
+	}
+	{
+		// bin_specs и env (шаг 5 этапа 5): имена команд, постоянные аргументы, переменные окружения.
+		auto specPkg = [](const std::string& specs, const std::string& env, uint32_t caps, const std::string& bins = "bin\\a.exe;bin\\b.exe",
+			const std::string& shortcuts = std::string(), uint8_t gui = 0) {
+			auto p = goodPkgs();
+			p[3].binSpecs = specs;
+			p[3].env = env;
+			p[3].bins = bins;
+			p[3].shortcuts = shortcuts;
+			p[3].guiBins = gui;
+			p[3].caps = caps;
+			return rawIndex(p);
+		};
+		const std::string specs = "alpha\tbin\\a.exe\t-x \"$dir\\conf\"\nbeta\tbin\\b.exe\t\nbeta-q\tbin\\b.exe\t--quiet\n";
+		IndexView v;
+		std::string err;
+		IndexRecord r;
+		check(v.open(specPkg(specs, "TOOLS_HOME\t$dir\nPATH\t$dir\\bin;%PATH%\n", CAP_BIN_SPEC | CAP_ENV | CAP_SHORTCUT | CAP_GUI,
+			"bin\\a.exe;bin\\b.exe", "Beta quiet\tbeta-q\t\n", 0x4), err, testTrust()) && v.validateAll(err) &&
+			v.find("tools", ARCH_X64, r, err) == FindResult::Found && r.binSpecs == specs, "bin_specs and env accepted", err);
+		const auto commands = recordCommands(r);
+		check(commands.size() == 3 && commands[0].name == "alpha" && commands[0].args == "-x \"$dir\\conf\"" &&
+			commands[2].name == "beta-q" && commands[2].path == "bin\\b.exe", "recordCommands follows bin_specs");
+		check(v.open(specPkg("", "A\tv\n", CAP_ENV), err, testTrust()) && v.validateAll(err), "env without bin_specs", err);
+		check(recordCommands(IndexRecord()).empty(), "recordCommands of an empty record");
+
+		auto skippedSpec = [&](const char* label, std::vector<uint8_t> file, const char* reason) {
+			expectSkipped(label, file, reason, "tools", ARCH_X64, false);
+		};
+		skippedSpec("bin_specs without CAP_BIN_SPEC", specPkg(specs, "", 0), "disagree");
+		skippedSpec("CAP_BIN_SPEC without bin_specs", specPkg("", "", CAP_BIN_SPEC), "disagree");
+		skippedSpec("env without CAP_ENV", specPkg("", "A\tv\n", 0), "disagree");
+		skippedSpec("CAP_ENV without env", specPkg("", "", CAP_ENV), "disagree");
+		skippedSpec("a bins file without a command", specPkg("alpha\tbin\\a.exe\t\n", "", CAP_BIN_SPEC), "unsafe bin_specs");
+		skippedSpec("a command outside bins", specPkg("alpha\tbin\\a.exe\t\nbeta\tbin\\c.exe\t\n", "", CAP_BIN_SPEC), "unsafe bin_specs");
+		skippedSpec("$dir(dep) without depends", specPkg("alpha\tbin\\a.exe\t\nbeta\t$dir(jdk)\\java.exe\t\n", "", CAP_BIN_SPEC),
+			"unsafe bin_specs");
+		skippedSpec("a script in bins (no CAP_SCRIPT yet)", specPkg("s\trun.bat\t\n", "", CAP_BIN_SPEC, "run.bat"), "unsafe bins");
+		skippedSpec("empty bins without bin_specs", specPkg("", "", 0, ""), "unsafe bins");
+		skippedSpec("the command name flan", specPkg("flan\tbin\\a.exe\t\nbeta\tbin\\b.exe\t\n", "", CAP_BIN_SPEC), "unsafe bin_specs");
+		skippedSpec("gui bit past the commands", specPkg(specs, "", CAP_BIN_SPEC | CAP_GUI, "bin\\a.exe;bin\\b.exe", "", 0x8),
+			"does not exist");
+		skippedSpec("shortcut of a bins name replaced by bin_specs",
+			specPkg(specs, "", CAP_BIN_SPEC | CAP_SHORTCUT, "bin\\a.exe;bin\\b.exe", "A\ta\t\n"), "unsafe shortcuts");
+		skippedSpec("env with an unknown '$'", specPkg("", "A\t$home\n", CAP_ENV), "unsafe env");
+		skippedSpec("env name with '='", specPkg("", "A=B\tv\n", CAP_ENV), "unsafe env");
 	}
 	{
 		// Пропущенная x64-сборка не мешает найти x86-сборку того же пакета (выбор архитектуры — в install).

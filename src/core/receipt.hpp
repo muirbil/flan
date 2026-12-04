@@ -17,7 +17,11 @@ struct Receipt {
 	std::string installedAt;							// 2026-11-21T12:00:00Z
 	std::vector<std::string> shortcuts;					// имена созданных ярлыков (с этапа 5); пишется, только если есть
 	std::vector<std::string> persist;					// пути persist (с этапа 5); пишется, только если есть
+	std::vector<std::string> commands;					// имена команд, если они заданы bin_specs (с этапа 5); иначе — из bins
 };
+
+// Имена команд пакета: commands, а без них — по одной на элемент bins.
+std::vector<std::string> receiptCommandNames(const Receipt& receipt);
 
 std::string formatReceipt(const Receipt& receipt);
 

@@ -70,8 +70,43 @@ namespace {
 	}
 }
 
+std::string formatShimFile(const ShimSpec& spec) {
+	std::string text = std::string(TARGET_KEY) + spec.target + "\n" + PACKAGE_KEY + spec.package + "\n" +
+		(spec.gui ? std::string(KIND_KEY) + "gui\n" : "") + (spec.args.empty() ? "" : "args=" + spec.args + "\n");
+	for (const auto& variable : spec.env) {
+		text += "env=" + variable.first + "=" + variable.second + "\n";
+	}
+	return text;
+}
+
 std::string formatShimFile(const std::string& target, const std::string& package, bool gui) {
-	return std::string(TARGET_KEY) + target + "\n" + PACKAGE_KEY + package + "\n" + (gui ? std::string(KIND_KEY) + "gui\n" : "");
+	ShimSpec spec;
+	spec.target = target;
+	spec.package = package;
+	spec.gui = gui;
+	return formatShimFile(spec);
+}
+
+std::string shimTemplate(const std::string& text, const std::string& name, const std::string& dir) {
+	std::string out;
+	for (size_t i = 0; i < text.size(); i++) {
+		if (text.compare(i, 2, "$$") == 0) {
+			out += "$$";
+			i += 1;
+		}
+		else if (text.compare(i, 8, "$persist") == 0) {
+			out += "$bin\\..\\persist\\" + name;
+			i += 7;
+		}
+		else if (text.compare(i, 4, "$dir") == 0 && text.compare(i, 5, "$dir(") != 0) {
+			out += "$bin\\..\\apps\\" + name + "\\" + dir;
+			i += 3;
+		}
+		else {
+			out += text[i];
+		}
+	}
+	return out;
 }
 
 bool parseShimFile(const std::string& text, std::string& target, std::string& package) {
@@ -246,9 +281,8 @@ namespace {
 	}
 }
 
-bool writeShim(const FlanPaths& paths, const std::string& command, const std::string& target,
-	const std::string& package, bool gui, std::string& error) {
-
+bool writeShim(const FlanPaths& paths, const std::string& command, const ShimSpec& spec, std::string& error) {
+	const bool gui = spec.gui;
 	if (!ensureShimReference(paths, gui, error)) {
 		return false;
 	}
@@ -261,7 +295,7 @@ bool writeShim(const FlanPaths& paths, const std::string& command, const std::st
 	bool oldGui = gui;
 	const bool hadShim = readSmallFile(shimFile, oldText) && parseShimFile(oldText, oldTarget, oldPackage, oldGui);
 
-	if (!saveFileAtomically(shimFile, formatShimFile(target, package, gui))) {
+	if (!saveFileAtomically(shimFile, formatShimFile(spec))) {
 		error = "cannot write " + shimFile;
 		return false;
 	}
@@ -290,7 +324,7 @@ bool writeShim(const FlanPaths& paths, const std::string& command, const std::st
 	// Переход с этапов 1–2: своя .bat больше не нужна (rg.exe и так находится раньше rg.bat).
 	std::string owner;
 	const std::string bat = batShimPath(paths, command);
-	if (pathExists(bat) && ownerFromBat(bat, owner) == ShimOwner::Package && owner == package) {
+	if (pathExists(bat) && ownerFromBat(bat, owner) == ShimOwner::Package && owner == spec.package) {
 		deleteFile(bat);
 	}
 	return true;

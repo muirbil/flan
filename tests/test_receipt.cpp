@@ -1,6 +1,7 @@
 #include "test.hpp"
 #include "core/index_state.hpp"
 #include "core/receipt.hpp"
+#include "flan/validate.hpp"
 #include "core/shim.hpp"
 #include "flan/format.hpp"
 #include <functional>
@@ -97,6 +98,19 @@ void runReceiptTests() {
 		withPersist.persist = { "config", "data\\settings.ini" };
 		check(parseReceipt(formatReceipt(withPersist), parsed, error) && parsed.persist == withPersist.persist, "persist round trip", error);
 		expectCorrupt("persist traversal", formatReceipt(sampleReceipt()) + "persist=..\\x\n");
+
+		// Команды из bin_specs: имена не выводятся из bins; bins может быть пустым.
+		Receipt withCommands = sampleReceipt();
+		withCommands.commands = { "rg", "rg-json" };
+		check(parseReceipt(formatReceipt(withCommands), parsed, error) && parsed.commands == withCommands.commands &&
+			receiptCommandNames(parsed) == withCommands.commands, "commands round trip", error);
+		check(receiptCommandNames(sampleReceipt()) == commandNames(sampleReceipt().bins), "command names from bins without commands=");
+		withCommands.bins.clear();
+		check(parseReceipt(formatReceipt(withCommands), parsed, error) && parsed.bins.empty(), "empty bins with commands", error);
+		Receipt noBins = sampleReceipt();
+		noBins.bins.clear();
+		expectCorrupt("empty bins without commands", formatReceipt(noBins));
+		expectCorrupt("command name with a space", formatReceipt(sampleReceipt()) + "commands=a b\n");
 	}
 	{
 		std::string crlf;
@@ -235,6 +249,20 @@ void runReceiptTests() {
 			formatShimFile("..\\apps\\t\\1\\t.exe", "t").find("kind=") == std::string::npos, ".shim without kind: console, no line written");
 		check(parseShimFile("target=x.exe\npackage=t\nkind=script\n", target, package, gui) && !gui, ".shim with a future kind reads as console");
 		check(parseShimFile("target=x.exe\npackage=t\nkind=GUI\n", target, package, gui) && !gui, ".shim kind is case-sensitive");
+
+		// args= и env= (этап 5): пути относительно bin\ через $bin.
+		ShimSpec spec;
+		spec.target = "..\\apps\\app\\1.0\\app.exe";
+		spec.package = "app";
+		spec.args = shimTemplate("-jar \"$dir\\app.jar\" --cost $$5", "app", "1.0");
+		spec.env.emplace_back("APP_HOME", shimTemplate("$dir", "app", "1.0"));
+		spec.env.emplace_back("APP_DATA", shimTemplate("$persist\\data;%PATH%", "app", "1.0"));
+		check(formatShimFile(spec) == "target=..\\apps\\app\\1.0\\app.exe\npackage=app\n"
+			"args=-jar \"$bin\\..\\apps\\app\\1.0\\app.jar\" --cost $$5\n"
+			"env=APP_HOME=$bin\\..\\apps\\app\\1.0\nenv=APP_DATA=$bin\\..\\persist\\app\\data;%PATH%\n", ".shim with args and env",
+			formatShimFile(spec));
+		check(parseShimFile(formatShimFile(spec), target, package, gui) && target == spec.target && package == "app" && !gui,
+			".shim with args and env still parses");
 	}
 	{
 		// .bat этапов 1–2 — только чтение (переход).

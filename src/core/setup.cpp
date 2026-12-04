@@ -481,6 +481,10 @@ bool refreshShims(const FlanPaths& paths) {
 	size_t converted = 0;
 	std::vector<std::string> problems;
 	for (const Receipt& receipt : listReceipts(paths, problems)) {
+		// Команды из bin_specs (аргументы, env) по квитанции не восстановить — только простые, по bins.
+		if (!receipt.commands.empty()) {
+			continue;
+		}
 		for (const std::string& bin : receipt.bins) {
 			const std::string command = commandNameFromBin(bin);
 			std::string owner;
@@ -497,7 +501,11 @@ bool refreshShims(const FlanPaths& paths) {
 			std::string error;
 			const std::string target = "..\\apps\\" + receipt.name + "\\" + receipt.dir + "\\" + bin;
 			const bool gui = installedFileIsGui(paths.apps + "\\" + receipt.name + "\\" + receipt.dir + "\\" + bin);
-			if (!writeShim(paths, command, target, receipt.name, gui, error)) {
+			ShimSpec spec;
+			spec.target = target;
+			spec.package = receipt.name;
+			spec.gui = gui;
+			if (!writeShim(paths, command, spec, error)) {
 				con::err << "Error: " << error << "." << con::endl;
 				ok = false;
 				continue;
@@ -537,11 +545,8 @@ namespace {
 		std::vector<std::string> commands{ "flan" };
 		std::vector<std::string> problems;
 		for (const Receipt& receipt : listReceipts(paths, problems)) {
-			for (const std::string& file : receipt.bins) {
-				const std::string command = commandNameFromBin(file);
-				if (!command.empty()) {
-					commands.push_back(command);
-				}
+			for (const std::string& command : receiptCommandNames(receipt)) {
+				commands.push_back(command);
 			}
 		}
 

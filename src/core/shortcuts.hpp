@@ -4,17 +4,16 @@
 #include <vector>
 #include "core/paths.hpp"
 #include "core/receipt.hpp"
-#include "flan/validate.hpp"
+#include "flan/index.hpp"
 
 // Ярлыки в меню «Пуск» (DESIGN.md §7.11, с этапа 5): %APPDATA%\Microsoft\Windows\Start Menu\Programs\flan\<имя>.lnk.
 // Debug-сборка читает FLAN_DEBUG_START_MENU=<каталог> и создаёт ярлыки там, а не в настоящем меню «Пуск».
 
-// Ярлыки пакета по записи индекса: specs — уже проверенный список, appDir — каталог версии, bins — пути
-// команд пакета (относительно appDir), description — подсказка ярлыка. previous — имена ярлыков из старой
-// квитанции этого пакета; перезаписать или удалить можно только их и ярлыки, ведущие в apps\<package>\. В created — имена созданных
-// (для новой квитанции). Ошибки — предупреждения: пакет работает и без ярлыков.
-void applyShortcuts(const FlanPaths& paths, const std::string& package, const std::vector<ShortcutSpec>& specs,
-	const std::string& appDir, const std::vector<std::string>& bins, const std::string& description,
+// Ярлыки пакета по уже проверенной записи индекса: appDir — каталог версии (пути команд — относительно него).
+// previous — имена ярлыков из старой квитанции этого пакета; перезаписать или удалить можно только их и ярлыки,
+// ведущие в apps\<пакет>\. В created — имена созданных (для новой квитанции). Ошибки — предупреждения:
+// пакет работает и без ярлыков.
+void applyShortcuts(const FlanPaths& paths, const IndexRecord& entry, const std::string& appDir,
 	const std::vector<std::string>& previous, std::vector<std::string>& created);
 
 // Удаляет ярлыки пакета: из квитанции (names) — только указывающие внутрь FLAN_HOME, и любые в папке flan\,

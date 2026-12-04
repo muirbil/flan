@@ -1,7 +1,12 @@
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shellapi.h>
+#pragma comment(lib, "shell32.lib")
 #include "test.hpp"
 #include "flan/hex.hpp"
 #include "flan/validate.hpp"
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -66,6 +71,61 @@ void runValidateTests() {
 		std::string seventeen;
 		for (int i = 0; i < 17; i++) seventeen += "p" + std::to_string(i) + "\n";
 		check(!parsePersistList(seventeen, bins, out), "17 paths");
+	}
+
+	// Подстановки, команды и env (этап 5).
+	beginSuite("templates");
+	{
+		const std::vector<std::string> none;
+		const std::vector<std::string> jdk = { "temurin-jdk" };
+		check(isSafeTemplate("-jar \"$dir\\app.jar\"", none) && isSafeTemplate("$persist;%PATH%", none) && isSafeTemplate("cost $$5", none),
+			"$dir, $persist, $$ and %VAR%");
+		check(isSafeTemplate("$dir(temurin-jdk)\\bin", jdk) && !isSafeTemplate("$dir(temurin-jdk)\\bin", none) &&
+			!isSafeTemplate("$dir(other)", jdk), "$dir(name) only for a dependency");
+		check(!isSafeTemplate("$home", none) && !isSafeTemplate("5$", none) && !isSafeTemplate("$dir(", jdk), "unknown or broken '$'");
+		check(!isSafeTemplate("a\tb", none) && !isSafeTemplate("a\nb", none) && !isSafeTemplate("\xD0\xA2", none), "control and non-ASCII characters");
+		check(!isSafeTemplate(std::string(MAX_TEMPLATE_LENGTH + 1, 'a'), none), "too long");
+
+		const std::vector<std::string> bins = { "app.exe", "tools\\helper.exe" };
+		std::vector<CommandSpec> specs;
+		check(parseCommandSpecs("app\tapp.exe\t-x\nhelp\ttools\\helper.exe\t\n", bins, none, false, specs) && specs.size() == 2 &&
+			specs[0].args == "-x" && specs[1].name == "help", "command specs");
+		check(parseCommandSpecs("java\t$dir(temurin-jdk)\\bin\\java.exe\t-jar \"$dir\\a.jar\"\napp\tapp.exe\t\nh\ttools\\helper.exe\t\n", bins, jdk, false, specs),
+			"a command that runs a dependency's file");
+		check(!parseCommandSpecs("app\tapp.exe\t\n", bins, none, false, specs), "every bins file needs a command");
+		check(!parseCommandSpecs("app\tapp.exe\t\nApp\ttools\\helper.exe\t\n", bins, none, false, specs), "duplicate command names");
+		check(!parseCommandSpecs("flan\tapp.exe\t\nh\ttools\\helper.exe\t\n", bins, none, false, specs), "the name flan");
+		check(!parseCommandSpecs("app\tother.exe\t\nh\ttools\\helper.exe\t\n", bins, none, false, specs), "a path outside bins");
+		check(!parseCommandSpecs("app\tapp.exe\t$home\nh\ttools\\helper.exe\t\n", bins, none, false, specs), "bad args");
+		check(!parseCommandSpecs("s\trun.bat\t\n", { "run.bat" }, none, false, specs) && parseCommandSpecs("s\trun.bat\t\n", { "run.bat" }, none, true, specs),
+			"scripts only with CAP_SCRIPT");
+
+		std::vector<std::pair<std::string, std::string>> env;
+		check(parseEnvList("JAVA_HOME\t$dir\nPATH\t$dir\\bin;%PATH%\n", none, env) && env.size() == 2 && env[1].second == "$dir\\bin;%PATH%",
+			"env list");
+		check(!parseEnvList("1X\tv\n", none, env) && !parseEnvList("A-B\tv\n", none, env) && !parseEnvList("A\tv\na\tw\n", none, env),
+			"env names: no leading digit, no '-', no repeats (case-insensitive)");
+		check(!parseEnvList("A\t$home\n", none, env) && !parseEnvList("A\tv", none, env), "env values and line ends");
+	}
+	{
+		// quoteArgument даёт ровно то, что потом разберёт CommandLineToArgvW.
+		bool allRoundTrip = true;
+		std::string failed;
+		for (const char* arg : { "plain", "with space", "", "a\"b", "trail\\", "trail\\ space\\", "\\\\server\\x", "$dir\\a.jar", "x\\\"y" }) {
+			const std::string line = "prog " + quoteArgument(arg);
+			int count = 0;
+			const std::wstring wide(line.begin(), line.end());
+			LPWSTR* argv = CommandLineToArgvW(wide.c_str(), &count);
+			const bool same = argv != nullptr && count == 2 && std::wstring(argv[1]) == std::wstring(arg, arg + std::strlen(arg));
+			if (argv != nullptr) {
+				LocalFree(argv);
+			}
+			if (!same) {
+				allRoundTrip = false;
+				failed += std::string(arg) + " | ";
+			}
+		}
+		check(allRoundTrip, "quoteArgument round-trips through CommandLineToArgvW", failed);
 	}
 
 	// Версия (с 0.5.0): как isSafeName, но с '+'.

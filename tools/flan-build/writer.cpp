@@ -88,8 +88,10 @@ bool buildIndexFile(std::vector<BuildEntry> entries, uint64_t generatedAt, const
 		entry.gui_bins = source.guiBins;
 		entry.shortcuts = intern(source.shortcuts);
 		entry.persist = intern(source.persist);
+		entry.bin_specs = intern(source.binSpecs);
+		entry.env = intern(source.env);
 		entry.required_caps = (source.guiBins != 0 ? CAP_GUI : 0) | (source.shortcuts.empty() ? 0 : CAP_SHORTCUT) |
-			(source.persist.empty() ? 0 : CAP_PERSIST);
+			(source.persist.empty() ? 0 : CAP_PERSIST) | (source.binSpecs.empty() ? 0 : CAP_BIN_SPEC) | (source.env.empty() ? 0 : CAP_ENV);
 
 		std::memcpy(table.data() + i * sizeof(IndexEntry), &entry, sizeof(IndexEntry));
 	}

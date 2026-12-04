@@ -273,7 +273,13 @@ namespace {
 		if (((entry.required_caps & CAP_PERSIST) != 0) != !out.persist.empty()) {
 			return "persist and its capability bit disagree";
 		}
-		if (!out.binSpecs.empty() || !out.env.empty() || !out.depends.empty()) {
+		if (((entry.required_caps & CAP_BIN_SPEC) != 0) != !out.binSpecs.empty()) {
+			return "bin_specs and its capability bit disagree";
+		}
+		if (((entry.required_caps & CAP_ENV) != 0) != !out.env.empty()) {
+			return "env and its capability bit disagree";
+		}
+		if (!out.depends.empty()) {
 			return "it uses fields this flan does not support";
 		}
 
@@ -289,17 +295,36 @@ namespace {
 		if (!out.extractDir.empty() && !isCanonicalRelativePath(out.extractDir)) {
 			return "unsafe extract_dir";
 		}
-		if (!parseBinList(bins, out.bins)) {
+		// bins — файлы пакета, которые запускают команды. С bin_specs он может быть пустым: все команды
+		// запускают файлы зависимостей (§6.2).
+		if (!(bins.empty() && !out.binSpecs.empty()) && !parseBinList(bins, out.bins)) {
 			return "unsafe bins";
 		}
-		// Бит GUI — у существующей команды (номер — в bins).
-		if ((entry.gui_bins >> out.bins.size()) != 0) {
+		// Команды: из bin_specs, а без них — по одной на элемент bins (§6.2). Зависимостей этот клиент ещё не знает.
+		const std::vector<std::string> depends;
+		std::vector<CommandSpec> commands;
+		if (out.binSpecs.empty()) {
+			commands = commandsFromBins(out.bins);
+		}
+		else if (!parseCommandSpecs(out.binSpecs, out.bins, depends, false, commands)) {
+			return "unsafe bin_specs";
+		}
+		// Бит GUI — у существующей команды.
+		if ((entry.gui_bins >> commands.size()) != 0) {
 			return "gui_bins marks a command that does not exist";
 		}
 		// Ярлыки — на команды этого пакета (§7.11).
+		std::vector<std::string> names;
+		for (const CommandSpec& command : commands) {
+			names.push_back(command.name);
+		}
 		std::vector<ShortcutSpec> shortcuts;
-		if (!out.shortcuts.empty() && !parseShortcutList(out.shortcuts, commandNames(out.bins), shortcuts)) {
+		if (!out.shortcuts.empty() && !parseShortcutList(out.shortcuts, names, shortcuts)) {
 			return "unsafe shortcuts";
+		}
+		std::vector<std::pair<std::string, std::string>> env;
+		if (!parseEnvList(out.env, depends, env)) {
+			return "unsafe env";
 		}
 		// persist — не пересекается ни с собой, ни с файлами команд (§7.12).
 		std::vector<std::string> persist;
@@ -325,14 +350,23 @@ namespace {
 			}
 		}
 		else {
-			for (const std::string& bin : out.bins) {
-				if (toLowerAscii(commandNameFromBin(bin)) == "flan") {
+			for (const CommandSpec& command : commands) {
+				if (toLowerAscii(command.name) == "flan") {
 					return "the command 'flan' is reserved for flan itself";
 				}
 			}
 		}
 		return std::string();
 	}
+}
+
+std::vector<CommandSpec> recordCommands(const IndexRecord& record) {
+	std::vector<CommandSpec> commands;
+	if (record.binSpecs.empty()) {
+		return commandsFromBins(record.bins);
+	}
+	parseCommandSpecs(record.binSpecs, record.bins, std::vector<std::string>(), false, commands);	// проверено в decode
+	return commands;
 }
 
 bool IndexView::decode(uint32_t i, const IndexEntry& entry, IndexRecord& out, std::string& error) const {
