@@ -478,7 +478,7 @@ namespace {
 				const std::string file = shimFilePath(paths, command);
 				std::vector<uint8_t> bytes;
 				bool tooLarge = false;
-				if (!readWholeFile(file, 64 * 1024, bytes, tooLarge)) {
+				if (!readWholeFile(file, MAX_SHIM_SIZE, bytes, tooLarge)) {
 					continue;										// .bat этапов 1–2: зависимостей у них не бывает
 				}
 				std::string text(bytes.begin(), bytes.end());
@@ -738,6 +738,14 @@ static ExitCode installChained(const FlanPaths& paths, const std::string& reques
 	}
 
 	// Шаг 7: прослойки, затем — команды прежней версии, которых в новой больше нет.
+	// Скрипт, на который ведёт ярлык, — на GUI-эталоне: из «Пуска» cmd запускается без окна (§7.4, §7.11).
+	std::vector<ShortcutSpec> shortcuts;
+	std::vector<std::string> names;
+	for (const CommandSpec& command : commands) {
+		names.push_back(command.name);
+	}
+	parseShortcutList(entry.shortcuts, names, shortcuts);					// уже проверено при чтении индекса
+	bool anyScript = false;
 	std::vector<std::pair<std::string, std::string>> env;
 	parseEnvList(entry.env, depends, env);									// уже проверено при чтении индекса
 	std::vector<std::string> commandList;
@@ -748,6 +756,11 @@ static ExitCode installChained(const FlanPaths& paths, const std::string& reques
 		spec.package = name;
 		// GUI-программа (бит i в gui_bins, §6.2) — прослойка на GUI-эталоне: не ждёт и не держит консоль.
 		spec.gui = ((entry.guiBins >> i) & 1) != 0;
+		spec.script = isScriptPath(commands[i].path);
+		for (const ShortcutSpec& shortcut : shortcuts) {
+			spec.gui = spec.gui || (spec.script && shortcut.command == toLowerAscii(commands[i].name));
+		}
+		anyScript = anyScript || spec.script;
 		spec.args = shimTemplate(commands[i].args, name, dir, depDirs);
 		for (const auto& variable : env) {
 			spec.env.emplace_back(variable.first, shimTemplate(variable.second, name, dir, depDirs));
@@ -787,8 +800,8 @@ static ExitCode installChained(const FlanPaths& paths, const std::string& reques
 	receipt.installedAt = currentUtcTimestamp();
 	receipt.shortcuts = createdShortcuts;
 	receipt.persist = persist;
-	// Команды, которые не вывести из bins (имена из bin_specs) или не восстановить по ним (env), — списком.
-	if (!entry.binSpecs.empty() || !entry.env.empty()) {
+	// Команды, которые не вывести из bins (имена из bin_specs) или не восстановить по ним (env, скрипты), — списком.
+	if (!entry.binSpecs.empty() || !entry.env.empty() || anyScript) {
 		receipt.commands = commandList;
 	}
 	receipt.depends = depends;

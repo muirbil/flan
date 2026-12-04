@@ -218,13 +218,19 @@ inline bool isCanonicalRelativePath(const std::string& path) {
 	return normalizeRelativePath(path, normalized) && normalized == path;
 }
 
-// Имя команды — последний сегмент без ".exe" (в любом регистре).
+// Скрипт-команда (с этапа 5, CAP_SCRIPT): файл .bat или .cmd в любом регистре.
+inline bool isScriptPath(const std::string& path) {
+	const std::string extension = path.size() > 4 ? toLowerAscii(path.substr(path.size() - 4)) : std::string();
+	return extension == ".bat" || extension == ".cmd";
+}
+
+// Имя команды — последний сегмент без ".exe" (в любом регистре), а со scripts — и без ".bat", ".cmd".
 // Пустая строка — из этого пути команду не получить.
-inline std::string commandNameFromBin(const std::string& bin) {
+inline std::string commandNameFromBin(const std::string& bin, bool scripts = false) {
 	const size_t slash = bin.find_last_of("\\/");
 	std::string last = bin.substr(slash == std::string::npos ? 0 : slash + 1);
 
-	if (last.length() <= 4 || !equalsIgnoreAsciiCase(last.substr(last.length() - 4), ".exe")) {
+	if (last.length() <= 4 || !(equalsIgnoreAsciiCase(last.substr(last.length() - 4), ".exe") || (scripts && isScriptPath(last)))) {
 		return std::string();
 	}
 
@@ -232,10 +238,10 @@ inline std::string commandNameFromBin(const std::string& bin) {
 	return isSafeName(last) ? last : std::string();
 }
 
-// Список bins: 1–8 канонических путей через ';', каждый оканчивается на .exe,
+// Список bins: 1–8 канонических путей через ';', каждый оканчивается на .exe (со scripts — или .bat, .cmd),
 // имена команд не повторяются без учёта регистра — как и файлы прослоек в bin\.
 // ';' в путях недопустим самим белым списком, поэтому разделитель однозначен.
-inline bool parseBinList(const std::string& list, std::vector<std::string>& bins) {
+inline bool parseBinList(const std::string& list, std::vector<std::string>& bins, bool scripts = false) {
 	bins.clear();
 
 	size_t start = 0;
@@ -246,7 +252,7 @@ inline bool parseBinList(const std::string& list, std::vector<std::string>& bins
 		}
 
 		const std::string bin = list.substr(start, end - start);
-		const std::string command = toLowerAscii(commandNameFromBin(bin));
+		const std::string command = toLowerAscii(commandNameFromBin(bin, scripts));
 
 		if (!isCanonicalRelativePath(bin) || command.empty() || bins.size() == MAX_BINS) {
 			bins.clear();
@@ -254,7 +260,7 @@ inline bool parseBinList(const std::string& list, std::vector<std::string>& bins
 		}
 
 		for (const std::string& previous : bins) {
-			if (toLowerAscii(commandNameFromBin(previous)) == command) {
+			if (toLowerAscii(commandNameFromBin(previous, scripts)) == command) {
 				bins.clear();
 				return false;
 			}
@@ -291,7 +297,7 @@ inline bool isSafeShortcutName(const std::string& name) {
 inline std::vector<std::string> commandNames(const std::vector<std::string>& bins) {
 	std::vector<std::string> names;
 	for (const std::string& bin : bins) {
-		names.push_back(commandNameFromBin(bin));
+		names.push_back(commandNameFromBin(bin, true));
 	}
 	return names;
 }
@@ -552,7 +558,7 @@ inline bool parseCommandSpecs(const std::string& field, const std::vector<std::s
 inline std::vector<CommandSpec> commandsFromBins(const std::vector<std::string>& bins) {
 	std::vector<CommandSpec> commands;
 	for (const std::string& bin : bins) {
-		commands.push_back(CommandSpec{ commandNameFromBin(bin), bin, std::string() });
+		commands.push_back(CommandSpec{ commandNameFromBin(bin, true), bin, std::string() });
 	}
 	return commands;
 }

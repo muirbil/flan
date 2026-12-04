@@ -12,6 +12,9 @@
 // GUI-режим (этап 5): GUI-эталон — копия этого же файла с подсистемой 2 в заголовке PE. Прослойка смотрит
 // свой заголовок и в GUI-режиме не ждёт программу, не создаёт задание и не ставит обработчик Ctrl+C,
 // а ошибку пишет в stderr, если он перенаправлен, иначе показывает через MessageBoxW.
+//
+// Скрипты (этап 5): цель .bat/.cmd или kind=script — через cmd.exe из системного каталога, аргументы заново
+// экранированы для cmd (shim_cmdline.h); в GUI-режиме cmd создаётся без окна.
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -344,24 +347,59 @@ extern "C" void ShimMain() {
 	const wchar_t* tail = shimSkipArgv0(GetCommandLineW());
 	const int tailLength = length(tail);
 	const int argsLength = length(args);
-	wchar_t* commandLine = static_cast<wchar_t*>(allocate(((SIZE_T)programLength + argsLength + tailLength + 4) * sizeof(wchar_t)));
-	if (commandLine == NULL) {
-		fail(L"out of memory", NULL, 0);
+	position = 0;
+	const wchar_t* kind = nextValue(text, textSize, "kind=", position);
+	const bool script = shimIsScript(program, (int)programLength) || (kind != NULL && lstrcmpW(kind, L"script") == 0);
+	const bool gui = guiMode();
+
+	wchar_t* commandLine = NULL;
+	const wchar_t* launch = program;
+	if (script) {
+		// Скрипт: cmd.exe по пути из GetSystemDirectoryW (не ComSpec и не поиск по PATH), /d — без AutoRun,
+		// /s /c ""скрипт" аргументы" — внешние кавычки cmd снимает. Аргументы разбираются и экранируются заново.
+		wchar_t* cmd = static_cast<wchar_t*>(allocate((MAX_PATH + 16) * sizeof(wchar_t)));
+		const UINT systemLength = cmd != NULL ? GetSystemDirectoryW(cmd, MAX_PATH) : 0;
+		if (systemLength == 0 || systemLength >= MAX_PATH) {
+			fail(L"cannot find cmd.exe", NULL, GetLastError());
+		}
+		lstrcpyW(cmd + systemLength, L"\\cmd.exe");
+		wchar_t* arg = static_cast<wchar_t*>(allocate(((SIZE_T)programLength + argsLength + tailLength + 1) * sizeof(wchar_t)));
+		commandLine = static_cast<wchar_t*>(allocate(((SIZE_T)systemLength + 64 + shimEscapedBound((int)programLength) +
+			shimEscapedBound(argsLength) + shimEscapedBound(tailLength)) * sizeof(wchar_t)));
+		if (arg == NULL || commandLine == NULL) {
+			fail(L"out of memory", NULL, 0);
+		}
+		lstrcpyW(commandLine, L"\"");
+		lstrcatW(commandLine, cmd);
+		lstrcatW(commandLine, L"\" /e:on /v:off /d /s /c \"");
+		int at = length(commandLine);
+		shimEscapeForCmd(program, (int)programLength, true, commandLine, at);
+		if (!shimAppendArgsForCmd(args, arg, commandLine, at) || !shimAppendArgsForCmd(tail, arg, commandLine, at)) {
+			fail(L"an argument with a line break cannot be passed to", program, 0);
+		}
+		commandLine[at++] = L'"';
+		commandLine[at] = L'\0';
+		launch = cmd;
 	}
-	commandLine[0] = L'"';
-	lstrcpyW(commandLine + 1, program);
-	commandLine[programLength + 1] = L'"';
-	int at = (int)programLength + 2;
-	if (argsLength > 0) {
-		commandLine[at++] = L' ';
-		lstrcpyW(commandLine + at, args);
-		at += argsLength;
+	else {
+		commandLine = static_cast<wchar_t*>(allocate(((SIZE_T)programLength + argsLength + tailLength + 4) * sizeof(wchar_t)));
+		if (commandLine == NULL) {
+			fail(L"out of memory", NULL, 0);
+		}
+		commandLine[0] = L'"';
+		lstrcpyW(commandLine + 1, program);
+		commandLine[programLength + 1] = L'"';
+		int at = (int)programLength + 2;
+		if (argsLength > 0) {
+			commandLine[at++] = L' ';
+			lstrcpyW(commandLine + at, args);
+			at += argsLength;
+		}
+		lstrcpyW(commandLine + at, tail);
 	}
-	lstrcpyW(commandLine + at, tail);
 
 	// 4. Задание: ребёнок умирает вместе с прослойкой; его собственные потомки в задание не входят.
 	//    В GUI-режиме задания нет: прослойка выходит сразу, и программа умерла бы вместе с ней.
-	const bool gui = guiMode();
 	const HANDLE job = gui ? NULL : CreateJobObjectW(NULL, NULL);
 	if (job != NULL) {
 		JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
@@ -379,9 +417,8 @@ extern "C" void ShimMain() {
 	// Путь длиннее MAX_PATH CreateProcessW принимает только с префиксом \\?\ (проверено: без него —
 	// ERROR_PATH_NOT_FOUND). Сама прослойка в bin\ запускается оболочкой без префикса, а путь
 	// программы внутри apps\ длиннее — его и спасает префикс. argv[0] в командной строке остаётся обычным.
-	const wchar_t* launch = program;
 	const bool prefixed = program[0] == L'\\' && program[1] == L'\\' && program[2] == L'?' && program[3] == L'\\';
-	if (programLength >= MAX_PATH && !prefixed) {
+	if (!script && programLength >= MAX_PATH && !prefixed) {
 		const bool unc = program[0] == L'\\' && program[1] == L'\\';
 		wchar_t* extended = static_cast<wchar_t*>(allocate(((SIZE_T)programLength + 9) * sizeof(wchar_t)));
 		if (extended == NULL) {
@@ -392,7 +429,9 @@ extern "C" void ShimMain() {
 		launch = extended;
 	}
 
-	if (!CreateProcessW(launch, commandLine, NULL, NULL, TRUE, CREATE_SUSPENDED, NULL, NULL, &startup, &process)) {
+	// Скрипт из ярлыка (GUI-прослойка): у cmd нет консоли — без CREATE_NO_WINDOW мелькнуло бы её окно.
+	const DWORD flags = CREATE_SUSPENDED | (script && gui ? CREATE_NO_WINDOW : 0);
+	if (!CreateProcessW(launch, commandLine, NULL, NULL, TRUE, flags, NULL, NULL, &startup, &process)) {
 		fail(L"cannot start", program, GetLastError());
 	}
 

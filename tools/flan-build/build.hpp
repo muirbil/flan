@@ -91,6 +91,7 @@ struct BuildEntry {
 	std::string binSpecs;								// поле bin_specs; непустое — CAP_BIN_SPEC
 	std::string env;									// поле env; непустое — CAP_ENV
 	std::string depends;								// поле depends; непустое — CAP_DEPENDS
+	bool scripts = false;								// есть команда .bat/.cmd — CAP_SCRIPT
 };
 
 struct SigningKey;

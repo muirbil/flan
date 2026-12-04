@@ -141,7 +141,8 @@ bool parseReceipt(const std::string& text, Receipt& out, std::string& error) {
 		error = "unsafe commands";
 		return false;
 	}
-	if (!(fields["bins"].empty() && !out.commands.empty()) && !parseBinList(fields["bins"], out.bins)) {
+	// Скрипты .bat/.cmd в bins (с этапа 5) квитанция допускает всегда: их записал сам клиент.
+	if (!(fields["bins"].empty() && !out.commands.empty()) && !parseBinList(fields["bins"], out.bins, true)) {
 		error = "unsafe bins";
 		return false;
 	}

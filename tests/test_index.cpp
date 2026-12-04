@@ -593,7 +593,13 @@ void runIndexTests() {
 		skippedSpec("a command outside bins", specPkg("alpha\tbin\\a.exe\t\nbeta\tbin\\c.exe\t\n", "", CAP_BIN_SPEC), "unsafe bin_specs");
 		skippedSpec("$dir(dep) without depends", specPkg("alpha\tbin\\a.exe\t\nbeta\t$dir(jdk)\\java.exe\t\n", "", CAP_BIN_SPEC),
 			"unsafe bin_specs");
-		skippedSpec("a script in bins (no CAP_SCRIPT yet)", specPkg("s\trun.bat\t\n", "", CAP_BIN_SPEC, "run.bat"), "unsafe bins");
+		skippedSpec("a script in bins without CAP_SCRIPT", specPkg("s\trun.bat\t\n", "", CAP_BIN_SPEC, "run.bat"), "unsafe bins");
+		skippedSpec("CAP_SCRIPT without scripts", specPkg("", "", CAP_SCRIPT), "scripts and their capability bit disagree");
+		check(v.open(specPkg("s\trun.bat\t-x\nt\ttools\\t.exe\t\n", "", CAP_BIN_SPEC | CAP_SCRIPT, "run.bat;tools\\t.exe"), err, testTrust()) &&
+			v.validateAll(err) && v.find("tools", ARCH_X64, r, err) == FindResult::Found && recordCommands(r).size() == 2,
+			"script commands with CAP_SCRIPT", err);
+		check(v.open(specPkg("", "", CAP_SCRIPT, "run.cmd;bin\\b.exe"), err, testTrust()) && v.validateAll(err) &&
+			v.find("tools", ARCH_X64, r, err) == FindResult::Found && recordCommands(r)[0].name == "run", "a script in plain bins", err);
 		skippedSpec("empty bins without bin_specs", specPkg("", "", 0, ""), "unsafe bins");
 		skippedSpec("the command name flan", specPkg("flan\tbin\\a.exe\t\nbeta\tbin\\b.exe\t\n", "", CAP_BIN_SPEC), "unsafe bin_specs");
 		skippedSpec("gui bit past the commands", specPkg(specs, "", CAP_BIN_SPEC | CAP_GUI, "bin\\a.exe;bin\\b.exe", "", 0x8),

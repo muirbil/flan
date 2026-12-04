@@ -5,6 +5,8 @@
 #include "test.hpp"
 #include "flan/hex.hpp"
 #include "flan/validate.hpp"
+#include "flan/shim_cmdline.h"
+#include <cwchar>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -136,6 +138,62 @@ void runValidateTests() {
 		check(!parseDependsList("ghidra\n", "ghidra", out) && !parseDependsList("flan\n", "x", out) && !parseDependsList("a\nA\n", "x", out) &&
 			!parseDependsList("a\na\n", "x", out) && !parseDependsList("a", "x", out) && !parseDependsList("\n", "x", out) &&
 			!parseDependsList("..\n", "x", out), "self, flan, case, repeats, line ends, bad names");
+	}
+
+	// Скрипты (этап 5): разбор хвоста командной строки и экранирование для cmd (shim_cmdline.h).
+	beginSuite("script arguments");
+	{
+		check(shimIsScript(L"a\\run.bat", 9) && shimIsScript(L"RUN.CMD", 7) && !shimIsScript(L"run.exe", 7) && !shimIsScript(L"bat", 3) &&
+			!shimIsScript(L"x.batx", 6), "script extensions");
+		check(isScriptPath("support\\ghidraRun.bat") && isScriptPath("x.CMD") && !isScriptPath("x.exe") && !isScriptPath(".bat"),
+			"isScriptPath");
+		check(commandNameFromBin("run.bat") == "" && commandNameFromBin("run.bat", true) == "run" && commandNameFromBin("a\\b.Cmd", true) == "b",
+			"script command names only with scripts");
+		std::vector<std::string> bins;
+		check(!parseBinList("run.bat", bins) && parseBinList("run.bat;tool.exe", bins, true) && !parseBinList("run.bat;run.exe", bins, true),
+			"bins with scripts; run.bat and run.exe are one command");
+
+		auto escaped = [](const wchar_t* tail, bool& ok) {
+			const int size = (int)std::wcslen(tail);
+			std::vector<wchar_t> arg(size + 1);
+			std::vector<wchar_t> out(shimEscapedBound(size));
+			int written = 0;
+			ok = shimAppendArgsForCmd(tail, arg.data(), out.data(), written);
+			return std::wstring(out.data(), written);
+		};
+		struct Case { const wchar_t* tail; const wchar_t* expected; const char* label; };
+		const Case cases[] = {
+			{ L"", L"", "no arguments" },
+			{ L"  plain C:\\x\\y.txt  ", L" plain C:\\x\\y.txt", "plain arguments stay unquoted" },
+			{ L" \"a b\"", L" \"a b\"", "a space" },
+			{ L" \"\"", L" \"\"", "an empty argument" },
+			{ L" x&calc", L" \"x&calc\"", "& is quoted" },
+			{ L" ^caret |pipe <in >out (p)", L" \"^caret\" \"|pipe\" \"<in\" \">out\" \"(p)\"", "cmd metacharacters" },
+			{ L" %PATH%", L" \"%%cd:~,%PATH%%cd:~,%\"", "% cannot expand" },
+			{ L" a\\\"b", L" \"a\"\"b\"", "\\\" is a literal quote; inside cmd quotes it is doubled" },
+			{ L" \"f\"\"g\"", L" \"f\"\"g\"", "\"\" inside quotes" },
+			{ L" \"trail\\\\\"", L" \"trail\\\\\"", "a trailing backslash is quoted and doubled" },
+			{ L" a\\\\b", L" a\\\\b", "backslashes not before a quote stay" },
+			{ L" !bang!", L" \"!bang!\"", "!" },
+		};
+		for (const Case& c : cases) {
+			bool ok = false;
+			const std::wstring result = escaped(c.tail, ok);
+			std::string shown;
+			for (const wchar_t ch : result) {
+				shown += ch < 0x80 ? (char)ch : '?';
+			}
+			check(ok && result == c.expected, c.label, shown);
+		}
+		bool ok = true;
+		escaped(L" \"a\nb\"", ok);
+		check(!ok, "LF refused");
+		escaped(L" a\rb", ok);
+		check(!ok, "CR refused");
+		std::vector<wchar_t> out(64);
+		int written = 0;
+		shimEscapeForCmd(L"C:\\x\\run.bat", 12, true, out.data(), written);
+		check(std::wstring(out.data(), written) == L"\"C:\\x\\run.bat\"", "the script itself is always quoted");
 	}
 
 	// Версия (с 0.5.0): как isSafeName, но с '+'.

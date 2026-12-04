@@ -296,8 +296,9 @@ namespace {
 			return "unsafe extract_dir";
 		}
 		// bins — файлы пакета, которые запускают команды. С bin_specs он может быть пустым: все команды
-		// запускают файлы зависимостей (§6.2).
-		if (!(bins.empty() && !out.binSpecs.empty()) && !parseBinList(bins, out.bins)) {
+		// запускают файлы зависимостей (§6.2). Скрипты .bat/.cmd — только с CAP_SCRIPT.
+		const bool scripts = (entry.required_caps & CAP_SCRIPT) != 0;
+		if (!(bins.empty() && !out.binSpecs.empty()) && !parseBinList(bins, out.bins, scripts)) {
 			return "unsafe bins";
 		}
 		// Зависимости (§7.13): только имена; есть ли они в индексе и нет ли цикла — проверяет install.
@@ -310,8 +311,16 @@ namespace {
 		if (out.binSpecs.empty()) {
 			commands = commandsFromBins(out.bins);
 		}
-		else if (!parseCommandSpecs(out.binSpecs, out.bins, depends, false, commands)) {
+		else if (!parseCommandSpecs(out.binSpecs, out.bins, depends, scripts, commands)) {
 			return "unsafe bin_specs";
+		}
+		// CAP_SCRIPT — тогда и только тогда, когда хоть одна команда — скрипт.
+		bool anyScript = false;
+		for (const CommandSpec& command : commands) {
+			anyScript = anyScript || isScriptPath(command.path);
+		}
+		if (scripts != anyScript) {
+			return "scripts and their capability bit disagree";
 		}
 		// Бит GUI — у существующей команды.
 		if ((entry.gui_bins >> commands.size()) != 0) {
@@ -342,7 +351,7 @@ namespace {
 		// Одиночный .exe (DESIGN.md §5.2): файл ложится в каталог версии под единственным
 		// именем из bins, поэтому подкаталогов в нём быть не может, а extract_dir не к чему применить.
 		if (entry.kind == KIND_EXE &&
-			(out.bins.size() != 1 || out.bins[0].find('\\') != std::string::npos || !out.extractDir.empty())) {
+			(out.bins.size() != 1 || out.bins[0].find('\\') != std::string::npos || isScriptPath(out.bins[0]) || !out.extractDir.empty())) {
 			return "an exe package must have exactly one bin without folders and no extract_dir";
 		}
 
@@ -369,7 +378,7 @@ std::vector<CommandSpec> recordCommands(const IndexRecord& record) {
 	if (record.binSpecs.empty()) {
 		return commandsFromBins(record.bins);
 	}
-	parseCommandSpecs(record.binSpecs, record.bins, recordDepends(record), false, commands);		// проверено в decode
+	parseCommandSpecs(record.binSpecs, record.bins, recordDepends(record), (record.requiredCaps & CAP_SCRIPT) != 0, commands);	// проверено в decode
 	return commands;
 }
 

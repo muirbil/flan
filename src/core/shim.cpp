@@ -11,8 +11,6 @@
 #include <cstring>
 
 namespace {
-	// Столько же читает сама прослойка (MAX_SHIM_FILE в shim\shim.cpp): args и env с этапа 5 бывают длинными.
-	constexpr uint64_t MAX_SHIM_SIZE = 64 * 1024;
 	const char* BAT_OWNER_PREFIX = "rem package=";
 	const char* TARGET_KEY = "target=";
 	const char* PACKAGE_KEY = "package=";
@@ -73,7 +71,8 @@ namespace {
 
 std::string formatShimFile(const ShimSpec& spec) {
 	std::string text = std::string(TARGET_KEY) + spec.target + "\n" + PACKAGE_KEY + spec.package + "\n" +
-		(spec.gui ? std::string(KIND_KEY) + "gui\n" : "") + (spec.args.empty() ? "" : "args=" + spec.args + "\n");
+		(spec.script ? std::string(KIND_KEY) + "script\n" : spec.gui ? std::string(KIND_KEY) + "gui\n" : "") +
+		(spec.args.empty() ? "" : "args=" + spec.args + "\n");
 	for (const auto& variable : spec.env) {
 		text += "env=" + variable.first + "=" + variable.second + "\n";
 	}
@@ -127,9 +126,15 @@ bool parseShimFile(const std::string& text, std::string& target, std::string& pa
 }
 
 bool parseShimFile(const std::string& text, std::string& target, std::string& package, bool& gui) {
+	bool script = false;
+	return parseShimFile(text, target, package, gui, script);
+}
+
+bool parseShimFile(const std::string& text, std::string& target, std::string& package, bool& gui, bool& script) {
 	target.clear();
 	package.clear();
 	gui = false;
+	script = false;
 
 	bool haveTarget = false;
 	bool havePackage = false;
@@ -144,7 +149,9 @@ bool parseShimFile(const std::string& text, std::string& target, std::string& pa
 		}
 		else if (startsWith(line, KIND_KEY)) {
 			// Незнакомый вид (из будущей версии) — как консольная команда: прослойка сама решит по своему заголовку.
-			gui = line.substr(std::char_traits<char>::length(KIND_KEY)) == "gui";
+			const std::string kind = line.substr(std::char_traits<char>::length(KIND_KEY));
+			gui = kind == "gui";
+			script = kind == "script";
 		}
 	}
 
@@ -293,6 +300,33 @@ namespace {
 	}
 }
 
+bool fileIsGui(const std::string& path) {
+	const HANDLE file = CreateFileW(extendedPath(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL,
+		OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (file == INVALID_HANDLE_VALUE) {
+		return false;
+	}
+	// Заголовок — в начале файла: хватает первых 64 КБ.
+	std::vector<uint8_t> head(64 * 1024);
+	DWORD got = 0;
+	const BOOL read = ReadFile(file, head.data(), (DWORD)head.size(), &got, NULL);
+	CloseHandle(file);
+	uint16_t subsystem = 0;
+	return read && peSubsystem(head.data(), got, subsystem) && subsystem == PE_SUBSYSTEM_GUI;
+}
+
+bool shimIsGui(const FlanPaths& paths, const std::string& command) {
+	std::string text;
+	std::string target;
+	std::string package;
+	bool gui = false;
+	bool script = false;
+	if (!readSmallFile(shimFilePath(paths, command), text) || !parseShimFile(text, target, package, gui, script)) {
+		return false;
+	}
+	return script ? fileIsGui(shimExePath(paths, command)) : gui;
+}
+
 bool writeShim(const FlanPaths& paths, const std::string& command, const ShimSpec& spec, std::string& error) {
 	const bool gui = spec.gui;
 	if (!ensureShimReference(paths, gui, error)) {
@@ -301,11 +335,8 @@ bool writeShim(const FlanPaths& paths, const std::string& command, const ShimSpe
 
 	// Тип команды до записи: сменился (обновление сделало программу GUI или наоборот) — ссылку перевешиваем.
 	const std::string shimFile = shimFilePath(paths, command);
-	std::string oldText;
-	std::string oldTarget;
-	std::string oldPackage;
-	bool oldGui = gui;
-	const bool hadShim = readSmallFile(shimFile, oldText) && parseShimFile(oldText, oldTarget, oldPackage, oldGui);
+	const bool hadShim = pathExists(shimFile);
+	const bool oldGui = hadShim ? shimIsGui(paths, command) : gui;
 
 	const std::string text = formatShimFile(spec);
 	if (text.size() > MAX_SHIM_SIZE) {

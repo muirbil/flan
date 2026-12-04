@@ -208,20 +208,20 @@ bool loadManifest(const fs::path& file, bool requireHash, Manifest& out, std::ve
 				// Файл зависимости: в bins не попадает — его нет в архиве этого пакета.
 				std::string normalized;
 				if (!splitDependencyPath(path, dep, rest) || !containsIgnoreCase(depends, dep) ||
-					!normalizeRelativePath(rest, normalized) || commandNameFromBin(normalized).empty()) {
-					errors.push_back(label + "'$dir(<name>)\\<path to an .exe>' needs <name> in 'depends'");
+					!normalizeRelativePath(rest, normalized) || commandNameFromBin(normalized, true).empty()) {
+					errors.push_back(label + "'$dir(<name>)\\<path to an .exe, .bat or .cmd>' needs <name> in 'depends'");
 					continue;
 				}
 				command.path = "$dir(" + toLowerAscii(dep) + ")\\" + normalized;
 				rest = normalized;
 				objects = true;
 			}
-			else if (!normalizeRelativePath(path, command.path) || commandNameFromBin(command.path).empty()) {
-				errors.push_back(label + "not a safe relative path to an .exe");
+			else if (!normalizeRelativePath(path, command.path) || commandNameFromBin(command.path, true).empty()) {
+				errors.push_back(label + "not a safe relative path to an .exe, .bat or .cmd");
 				continue;
 			}
 			if (command.name.empty()) {
-				command.name = commandNameFromBin(inDependency ? rest : command.path);
+				command.name = commandNameFromBin(inDependency ? rest : command.path, true);
 			}
 			if (!isSafeName(command.name) || toLowerAscii(command.name) == "flan") {
 				errors.push_back(label + "'name' must be [A-Za-z0-9._-] and not 'flan'");
@@ -241,7 +241,7 @@ bool loadManifest(const fs::path& file, bool requireHash, Manifest& out, std::ve
 
 		// Окончательное слово — у тех же функций, которыми клиент проверяет запись.
 		std::vector<std::string> parsed;
-		if (errors.size() == binErrorsBefore && !(out.binList.empty() && objects) && !parseBinList(out.binList, parsed)) {
+		if (errors.size() == binErrorsBefore && !(out.binList.empty() && objects) && !parseBinList(out.binList, parsed, true)) {
 			errors.push_back(where + "'bin' list is rejected by the client validator");
 		}
 		if (objects && errors.size() == binErrorsBefore) {
@@ -249,7 +249,7 @@ bool loadManifest(const fs::path& file, bool requireHash, Manifest& out, std::ve
 				out.binSpecList += command.name + "\t" + command.path + "\t" + command.args + "\n";
 			}
 			std::vector<CommandSpec> specs;
-			if (!parseCommandSpecs(out.binSpecList, out.bins, depends, false, specs)) {
+			if (!parseCommandSpecs(out.binSpecList, out.bins, depends, true, specs)) {
 				errors.push_back(where + "'bin' objects are rejected by the client validator");
 			}
 		}

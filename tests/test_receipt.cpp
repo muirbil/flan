@@ -161,7 +161,7 @@ void runReceiptTests() {
 	expectCorrupt("short sha256", withLine("sha256", "abc"));
 	expectCorrupt("non-hex sha256", withLine("sha256", std::string(64, 'g')));
 	expectCorrupt("bins traversal", withLine("bins", "..\\evil.exe"));
-	expectCorrupt("bins .bat", withLine("bins", "rg.bat"));
+	expectCorrupt("bins .sh", withLine("bins", "rg.sh"));		// .bat и .cmd с этапа 5 — скрипты-команды
 	expectCorrupt("bins empty", withLine("bins", ""));
 	expectCorrupt("installed_at with ESC", withLine("installed_at", "2026\x1b[31m"));
 	expectCorrupt("empty text", "");
@@ -275,6 +275,15 @@ void runReceiptTests() {
 			formatShimFile(spec));
 		check(parseShimFile(formatShimFile(spec), target, package, gui) && target == spec.target && package == "app" && !gui,
 			".shim with args and env still parses");
+		ShimSpec scriptSpec;
+		scriptSpec.target = "..\\apps\\ghidra\\12.2\\ghidraRun.bat";
+		scriptSpec.package = "ghidra";
+		scriptSpec.gui = true;
+		scriptSpec.script = true;
+		bool script = false;
+		check(formatShimFile(scriptSpec) == "target=..\\apps\\ghidra\\12.2\\ghidraRun.bat\npackage=ghidra\nkind=script\n" &&
+			parseShimFile(formatShimFile(scriptSpec), target, package, gui, script) && script && !gui,
+			"kind=script (the GUI mode of a script is its reference, not a line)");
 		check(shimTemplate("$dir(temurin-jdk)\\bin;$dir(FD);$dir", "ghidra", "11.4", { { "temurin-jdk", "25.0.1+8" }, { "fd", "10.2.0" } }) ==
 			"$bin\\..\\apps\\temurin-jdk\\25.0.1+8\\bin;$bin\\..\\apps\\fd\\10.2.0;$bin\\..\\apps\\ghidra\\11.4", "$dir(dep) in .shim");
 	}

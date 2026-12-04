@@ -87,6 +87,16 @@ namespace {
 			return 0;
 		}
 
+		// --print-argv <аргументы>...: argv так, как его разобрал CRT, — по аргументу в [] (сквозная проверка
+		// экранирования аргументов скриптов, этап 5). Код выхода — число аргументов.
+		if (mode == "--print-argv") {
+			for (int i = 2; i < argc; i++) {
+				std::printf("[%s] ", argv[i]);
+			}
+			std::printf("\n");
+			return argc - 2;
+		}
+
 		// --wait-ctrl: ждать Ctrl+C до 15 с.
 		if (mode == "--wait-ctrl") {
 			SetConsoleCtrlHandler(onCtrl, TRUE);

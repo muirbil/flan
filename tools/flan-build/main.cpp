@@ -750,6 +750,9 @@ namespace {
 				entry.shortcuts = manifest.shortcutList;
 				entry.persist = manifest.persistList;
 				entry.depends = manifest.dependsList;
+				for (const CommandSpec& command : manifest.commands) {
+					entry.scripts = entry.scripts || isScriptPath(command.path);
+				}
 				built[{ manifest.name, target.arch }] = Built{ archive.path, target, &manifest };
 				for (const CommandSpec& command : manifest.commands) {
 					if (command.path[0] == '$') {

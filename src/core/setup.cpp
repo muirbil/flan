@@ -371,37 +371,6 @@ namespace {
 
 }
 
-namespace {
-
-	// Тип команды по её .shim (с этапа 5 — строка kind=gui).
-	bool shimIsGui(const FlanPaths& paths, const std::string& command) {
-		std::vector<uint8_t> bytes;
-		bool tooLarge = false;
-		std::string target;
-		std::string package;
-		bool gui = false;
-		return readWholeFile(shimFilePath(paths, command), 4096, bytes, tooLarge) &&
-			parseShimFile(std::string(bytes.begin(), bytes.end()), target, package, gui) && gui;
-	}
-
-	// GUI-программа ли установленный файл — по подсистеме в его заголовке PE (для прослоек, которые
-	// восстанавливаются по квитанции: в ней типа команды нет).
-	bool installedFileIsGui(const std::string& path) {
-		// Заголовок — в начале файла: хватает первых 64 КБ.
-		const HANDLE file = CreateFileW(extendedPath(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL,
-			OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-		if (file == INVALID_HANDLE_VALUE) {
-			return false;
-		}
-		std::vector<uint8_t> head(64 * 1024);
-		DWORD got = 0;
-		const BOOL read = ReadFile(file, head.data(), (DWORD)head.size(), &got, NULL);
-		CloseHandle(file);
-		uint16_t subsystem = 0;
-		return read && peSubsystem(head.data(), got, subsystem) && subsystem == PE_SUBSYSTEM_GUI;
-	}
-}
-
 bool refreshShims(const FlanPaths& paths) {
 	std::string bytes[2];
 	if (!shimReferenceBytes(false, bytes[0]) || !shimReferenceBytes(true, bytes[1])) {
@@ -500,7 +469,7 @@ bool refreshShims(const FlanPaths& paths) {
 			}
 			std::string error;
 			const std::string target = "..\\apps\\" + receipt.name + "\\" + receipt.dir + "\\" + bin;
-			const bool gui = installedFileIsGui(paths.apps + "\\" + receipt.name + "\\" + receipt.dir + "\\" + bin);
+			const bool gui = fileIsGui(paths.apps + "\\" + receipt.name + "\\" + receipt.dir + "\\" + bin);
 			ShimSpec spec;
 			spec.target = target;
 			spec.package = receipt.name;

@@ -17,13 +17,18 @@ enum class ShimOwner {
 	Foreign,											// файл есть, но создан не flan (или повреждён)
 };
 
-// Содержимое .shim (DESIGN.md §7.4). С этапа 5: gui — строка kind=gui, прослойка — ссылка на GUI-эталон;
+// Предел .shim: столько читает сама прослойка (MAX_SHIM_FILE в shim\shim.cpp); args и env бывают длинными.
+constexpr uint64_t MAX_SHIM_SIZE = 64 * 1024;
+
+// Содержимое .shim (DESIGN.md §7.4). С этапа 5: gui — прослойка — ссылка на GUI-эталон (строка kind=gui);
+// script — цель .bat/.cmd (строка kind=script; GUI-режим скрипта задаёт только эталон, §7.4);
 // args — фиксированные аргументы (уже экранированные), env — переменные процесса. В args и env пути
 // записаны относительно bin\ через $bin (shimTemplate), $$ — знак '$'.
 struct ShimSpec {
 	std::string target;
 	std::string package;
 	bool gui = false;
+	bool script = false;
 	std::string args;
 	std::vector<std::pair<std::string, std::string>> env;
 };
@@ -40,6 +45,14 @@ using DependencyDirs = std::vector<std::pair<std::string, std::string>>;
 std::string shimTemplate(const std::string& text, const std::string& name, const std::string& dir, const DependencyDirs& deps = DependencyDirs());
 bool parseShimFile(const std::string& text, std::string& target, std::string& package);
 bool parseShimFile(const std::string& text, std::string& target, std::string& package, bool& gui);
+// script — строка kind=script; gui у неё false: режим скрипта виден только по эталону (shimIsGui).
+bool parseShimFile(const std::string& text, std::string& target, std::string& package, bool& gui, bool& script);
+
+// Подсистема PE файла — GUI (2)? По первым 64 КБ файла; не прочитался — false.
+bool fileIsGui(const std::string& path);
+
+// Прослойка команды — на GUI-эталоне: по .shim (kind=gui), а у скрипта — по заголовку PE самой прослойки.
+bool shimIsGui(const FlanPaths& paths, const std::string& command);
 
 // Владелец .bat-прослойки этапов 1–2: вторая строка "rem package=<name>".
 ShimOwner parseBatOwner(const std::string& text, std::string& owner);
