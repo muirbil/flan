@@ -156,6 +156,7 @@
     <ClCompile Include="test_setup.cpp" />
     <ClCompile Include="test_signature.cpp" />
     <ClCompile Include="test_keystore.cpp" />
+    <ClCompile Include="test_manifest.cpp" />
     <ClCompile Include="test_validate.cpp" />
     <ClCompile Include="test_zip.cpp" />
     <!-- Тестируемый код: разбор индекса, квитанции и прослойки клиента, писатель генератора -->
@@ -176,6 +177,7 @@
     <ClCompile Include="..\tools\flan-build\miniz_full.c" />
     <ClCompile Include="..\tools\flan-build\pe.cpp" />
     <ClCompile Include="..\tools\flan-build\writer.cpp" />
+    <ClCompile Include="..\tools\flan-build\manifest.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="test.hpp" />

@@ -223,7 +223,8 @@ bool loadManifest(const fs::path& file, bool requireHash, Manifest& out, std::ve
 			if (command.name.empty()) {
 				command.name = commandNameFromBin(inDependency ? rest : command.path, true);
 			}
-			if (!isSafeName(command.name) || toLowerAscii(command.name) == "flan") {
+			// Команда flan — только у самого пакета flan (его правила — в loadManifests, DESIGN.md §5.3).
+			if (!isSafeName(command.name) || (toLowerAscii(command.name) == "flan" && out.name != "flan")) {
 				errors.push_back(label + "'name' must be [A-Za-z0-9._-] and not 'flan'");
 				continue;
 			}

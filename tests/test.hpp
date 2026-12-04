@@ -22,3 +22,4 @@ void runZipTests();
 void runSetupTests();
 void runSignatureTests();
 void runKeystoreTests();
+void runManifestTests();
