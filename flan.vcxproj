@@ -167,6 +167,10 @@
   <ItemGroup>
     <ResourceCompile Include="src\cli\flan.rc" />
   </ItemGroup>
+  <!-- Прослойка в ресурсе — сжатой (DESIGN.md §7.4, §10): shim.exe -> shim.exe.deflate перед компиляцией ресурсов. -->
+  <Target Name="PackShim" BeforeTargets="ResourceCompile" Inputs="$(OutDir)shim.exe;$(ProjectDir)tools\pack-shim.ps1" Outputs="$(OutDir)shim.exe.deflate">
+    <Exec Command="powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(ProjectDir)tools\pack-shim.ps1&quot; -In &quot;$(OutDir)shim.exe&quot; -Out &quot;$(OutDir)shim.exe.deflate&quot;" />
+  </Target>
   <ItemGroup>
     <ProjectReference Include="shim\shim.vcxproj">
       <Project>{E1DDDA1C-4BB7-4038-B693-1FC9292F6FEF}</Project>

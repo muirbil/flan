@@ -4,9 +4,11 @@
 #include <windows.h>
 #include "core/shim.hpp"
 #include "flan/fs.hpp"
+#include "flan/inflate.hpp"
 #include "flan/pe.hpp"
 #include "flan/resource.h"
 #include "flan/validate.hpp"
+#include <cstring>
 
 namespace {
 	constexpr uint64_t MAX_SHIM_SIZE = 4096;
@@ -184,20 +186,27 @@ ShimOwner readShimOwner(const FlanPaths& paths, const std::string& command, std:
 }
 
 bool embeddedShim(const void*& data, size_t& size) {
-	data = nullptr;
-	size = 0;
-	const HRSRC resource = FindResourceW(NULL, MAKEINTRESOURCEW(IDR_SHIM), MAKEINTRESOURCEW(10));	// RT_RCDATA
-	if (resource == NULL) {
-		return false;
+	// Ресурс — сжатый shim.exe (tools\pack-shim.ps1): "FSHZ", исходный размер (uint32), raw deflate.
+	// Распаковывается тем же tinfl, что и индекс, один раз за запуск.
+	static std::vector<uint8_t> unpacked;
+	static bool tried = false;
+	static bool ok = false;
+	if (!tried) {
+		tried = true;
+		const HRSRC resource = FindResourceW(NULL, MAKEINTRESOURCEW(IDR_SHIM), MAKEINTRESOURCEW(10));	// RT_RCDATA
+		const HGLOBAL loaded = resource != NULL ? LoadResource(NULL, resource) : NULL;
+		const DWORD bytes = resource != NULL ? SizeofResource(NULL, resource) : 0;
+		const uint8_t* packed = loaded != NULL ? static_cast<const uint8_t*>(LockResource(loaded)) : nullptr;
+		uint32_t rawSize = 0;
+		if (packed != nullptr && bytes > 8 && std::memcmp(packed, "FSHZ", 4) == 0) {
+			std::memcpy(&rawSize, packed + 4, sizeof(rawSize));
+			std::string error;
+			ok = rawSize <= 1024 * 1024 && inflateRawExact(packed + 8, bytes - 8, rawSize, unpacked, error);
+		}
 	}
-	const HGLOBAL loaded = LoadResource(NULL, resource);
-	const DWORD bytes = SizeofResource(NULL, resource);
-	if (loaded == NULL || bytes == 0) {
-		return false;
-	}
-	data = LockResource(loaded);
-	size = bytes;
-	return data != nullptr;
+	data = ok ? unpacked.data() : nullptr;
+	size = ok ? unpacked.size() : 0;
+	return ok;
 }
 
 bool shimReferenceBytes(bool gui, std::string& bytes) {

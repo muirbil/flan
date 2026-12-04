@@ -1,11 +1,12 @@
 // flan.exe resources (DESIGN.md 7.4): the reference shim.exe of the same platform and
-// configuration. bin\$(Platform)\$(Configuration) is on the RC include path, so "shim.exe"
-// is the file that the shim project has just built.
+// configuration, compressed (raw deflate, tools\pack-shim.ps1) and unpacked by flan with tinfl.
+// bin\$(Platform)\$(Configuration) is on the RC include path, so "shim.exe.deflate"
+// is the file that the PackShim target has just made from the shim project's output.
 #include <winver.h>
 #include "flan/resource.h"
 #include "flan/version.h"
 
-IDR_SHIM RCDATA "shim.exe"
+IDR_SHIM RCDATA "shim.exe.deflate"
 
 // Version (DESIGN.md 7.7): the same string as 'flan --version'.
 VS_VERSION_INFO VERSIONINFO
